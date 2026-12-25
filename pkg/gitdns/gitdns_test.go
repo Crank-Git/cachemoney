@@ -1,9 +1,11 @@
 package gitdns
 
 import (
+	"bytes"
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -291,7 +293,6 @@ func startCountingProxy(t *testing.T, upstream string, delay time.Duration) (str
 	var inflight, peak atomic.Int64
 	handler := dns.HandlerFunc(func(w dns.ResponseWriter, req *dns.Msg) {
 		n := inflight.Add(1)
-		defer inflight.Add(-1)
 		for {
 			p := peak.Load()
 			if n <= p || peak.CompareAndSwap(p, n) {
@@ -306,6 +307,8 @@ func startCountingProxy(t *testing.T, upstream string, delay time.Duration) (str
 			resp = fail
 		}
 		resp.Truncate(1232)
+		// Before the reply: once it is sent the client may query again.
+		inflight.Add(-1)
 		_ = w.WriteMsg(resp)
 	})
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
@@ -438,5 +441,105 @@ func TestPublishAllFetchAllWithTagsAndHave(t *testing.T) {
 				t.Fatalf("incremental fetch got %d objects, want 4", len(fresh))
 			}
 		})
+	}
+}
+
+// TestFetchAllSharesQueryLimit fetches 16 multi-chunk files at once. The
+// resolver's concurrency limits queries across all of them; it used to apply
+// to each object separately, so 16 allowed 256.
+func TestFetchAllSharesQueryLimit(t *testing.T) {
+	objects := map[string][]byte{}
+	put := func(kind gitobj.Kind, content []byte) string {
+		sha := gitobj.ObjectSHA(kind, content)
+		objects[sha] = rawBytes(kind, content)
+		return sha
+	}
+	var entries []gitobj.Entry
+	for f := 0; f < 16; f++ {
+		var content bytes.Buffer
+		for content.Len() < 20*objectstore.DefaultChunkSize {
+			fmt.Fprintf(&content, "file %d byte %d\n", f, content.Len())
+		}
+		entries = append(entries, gitobj.Entry{Mode: "100644", Name: fmt.Sprintf("f%02d", f), SHA: put(gitobj.Blob, content.Bytes())})
+	}
+	tree := put(gitobj.Tree, gitobj.MarshalTree(entries))
+	commit := put(gitobj.Commit, []byte("tree "+tree+"\nauthor A <a@x> 0 +0000\ncommitter A <a@x> 0 +0000\n\nc\n"))
+	srv := dnszone.NewServer(dnszone.Zone("example.com"), 0)
+	if err := srv.Start("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Shutdown()
+	if err := Publish(srv, commit, func(sha string) ([]byte, error) { return objects[sha], nil }, objectstore.TXT); err != nil {
+		t.Fatal(err)
+	}
+	proxy, peak := startCountingProxy(t, "127.0.0.1:"+strconv.Itoa(srv.Port()), 10*time.Millisecond)
+
+	const limit = 8
+	r := dnszone.NewResolver(proxy, dnszone.Zone("example.com"), 2*time.Second).WithConcurrency(limit).WithObjectSuffix("g")
+	got, err := Fetch(r, commit, objectstore.TXT)
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if len(got) != len(objects) {
+		t.Fatalf("fetched %d objects, want %d", len(got), len(objects))
+	}
+	if p := peak.Load(); p > limit || p < limit/2 {
+		t.Fatalf("peak concurrent queries %d, want at most %d and close to it", p, limit)
+	}
+}
+
+// TestFetchAllStopsAfterError fetches 16 multi-chunk files from a server that
+// answers only for manifests. The first failure must end every other file's
+// download, and be the error reported.
+func TestFetchAllStopsAfterError(t *testing.T) {
+	objects := map[string][]byte{}
+	put := func(kind gitobj.Kind, content []byte) string {
+		sha := gitobj.ObjectSHA(kind, content)
+		objects[sha] = rawBytes(kind, content)
+		return sha
+	}
+	srv := dnszone.NewServer(dnszone.Zone("example.com"), 0)
+	if err := srv.Start("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Shutdown()
+	var roots []string
+	for f := 0; f < 16; f++ {
+		var content bytes.Buffer
+		for content.Len() < 6*objectstore.DefaultChunkSize {
+			fmt.Fprintf(&content, "file %d byte %d\n", f, content.Len())
+		}
+		sha := put(gitobj.Blob, content.Bytes())
+		roots = append(roots, sha)
+		if err := srv.PublishRaw(sha+".g.example.com.", objects[sha], objectstore.TXT); err != nil {
+			t.Fatal(err)
+		}
+	}
+	upstream := "127.0.0.1:" + strconv.Itoa(srv.Port())
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := &dns.Server{PacketConn: pc, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, q *dns.Msg) {
+		if strings.Contains(q.Question[0].Name, ".c.") {
+			return
+		}
+		if resp, _, err := (&dns.Client{Net: "tcp"}).Exchange(q, upstream); err == nil {
+			_ = w.WriteMsg(resp)
+		}
+	})}
+	go func() { _ = proxy.ActivateAndServe() }()
+	defer proxy.Shutdown()
+
+	const timeout = 400 * time.Millisecond
+	r := dnszone.NewResolver(pc.LocalAddr().String(), dnszone.Zone("example.com"), timeout).WithObjectSuffix("g").WithConcurrency(4)
+	start := time.Now()
+	_, err = FetchAll(r, roots, objectstore.TXT, nil)
+	if err == nil || strings.Contains(err.Error(), "canceled") {
+		t.Fatalf("err = %v, want the failure that stopped the fetch", err)
+	}
+	// 96 chunks, 4 at a time, would take 24 timeouts.
+	if took := time.Since(start); took > 5*timeout {
+		t.Fatalf("took %v to report a silent server (timeout %v)", took, timeout)
 	}
 }

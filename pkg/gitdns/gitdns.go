@@ -10,6 +10,8 @@
 package gitdns
 
 import (
+	"context"
+
 	"github.com/miekg/dns"
 
 	"github.com/Crank-Git/cachemoney/pkg/dnszone"
@@ -63,9 +65,21 @@ func Fetch(r *dnszone.Resolver, commitSHA string, tr objectstore.Transport) (map
 // FetchAll is Fetch for several roots (commits or annotated tags) in one
 // walk. When have is non-nil, objects it reports present locally are not
 // fetched, nor is anything below them (see gitobj.WalkAll), so an incremental
-// fetch only downloads what is new.
+// fetch only downloads what is new. The first object that cannot be fetched
+// ends the walk.
 func FetchAll(r *dnszone.Resolver, roots []string, tr objectstore.Transport, have func(sha string) bool) (map[string]*gitobj.Object, error) {
-	return gitobj.WalkAll(func(sha string) ([]byte, error) {
-		return r.FetchRaw(sha, tr)
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	objects, err := gitobj.WalkAll(func(sha string) ([]byte, error) {
+		raw, err := r.FetchRawContext(ctx, sha, tr)
+		if err != nil {
+			cancel(err)
+		}
+		return raw, err
 	}, roots, r.Concurrency(), have)
+	// Objects canceled by the first failure fail too; report the first.
+	if ctx.Err() != nil {
+		return nil, context.Cause(ctx)
+	}
+	return objects, err
 }

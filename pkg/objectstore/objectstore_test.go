@@ -349,3 +349,15 @@ func TestReassembleTrimsLongChunk(t *testing.T) {
 		t.Fatalf("reassembled mismatch: got %d bytes, want %d", len(got), len(data))
 	}
 }
+
+// TestDecodeAAAAHugeLength checks a length prefix of 2^31 or more is rejected.
+// As a 32-bit int it is negative, which passed the bounds check and panicked.
+func TestDecodeAAAAHugeLength(t *testing.T) {
+	for _, first := range []byte{0x80, 0xff} {
+		addr := make([]byte, 16)
+		addr[1] = first // the top byte of the length, after the sequence byte
+		if _, err := DecodeAAAA([][]byte{addr}); err == nil {
+			t.Fatalf("length prefix %#x000000 accepted", first)
+		}
+	}
+}

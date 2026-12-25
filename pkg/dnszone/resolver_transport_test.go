@@ -273,7 +273,7 @@ func TestExchangeDoHErrors(t *testing.T) {
 			if tc.client != nil {
 				r.dohClient = tc.client
 			}
-			_, err := r.exchangeDoH(m)
+			_, err := r.exchangeDoH(t.Context(), m)
 			if err == nil {
 				t.Fatalf("exchangeDoH succeeded, want error containing %q", tc.wantSub)
 			}

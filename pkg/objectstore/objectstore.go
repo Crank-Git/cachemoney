@@ -345,7 +345,7 @@ func DecodeAAAA(addrs [][]byte) ([]byte, error) {
 		return nil, fmt.Errorf("objectstore: aaaa payload too short for length prefix")
 	}
 	length := binary.BigEndian.Uint32(out[:4])
-	if int(length) > len(out)-4 {
+	if uint64(length) > uint64(len(out)-4) { // int(length) can be negative on 32-bit
 		return nil, fmt.Errorf("objectstore: aaaa payload length %d exceeds available %d", length, len(out)-4)
 	}
 	return out[4 : 4+int(length)], nil

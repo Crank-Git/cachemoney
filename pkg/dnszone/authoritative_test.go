@@ -249,7 +249,7 @@ func TestNonEDNSUDPTruncatedTo512(t *testing.T) {
 func TestResolverTreatsNXDOMAINAsNotFound(t *testing.T) {
 	srv, res, shutdown := newTestServer(t, objectstore.AAAA)
 	defer shutdown()
-	if _, _, err := res.fetch("missing.o.example.com.", objectstore.TXT); !errors.Is(err, errNotFound) {
+	if _, _, err := res.fetch(t.Context(), "missing.o.example.com.", objectstore.TXT); !errors.Is(err, errNotFound) {
 		t.Fatalf("NXDOMAIN fetch err=%v, want errNotFound", err)
 	}
 	data := randBytes(1500)
