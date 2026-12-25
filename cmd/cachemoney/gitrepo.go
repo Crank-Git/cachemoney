@@ -186,7 +186,7 @@ func resolveGitDir(repo string) (string, error) {
 // readRefs lists the branches and tags in gitDir and its HEAD: symbolic when
 // it names a listed branch, otherwise (detached) the commit it is at.
 func readRefs(gitDir string) (*gitdns.RefList, error) {
-	out, err := gitOutput("--git-dir", gitDir, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags")
+	out, err := gitOutput("--git-dir", gitDir, "for-each-ref", "--format=%(objectname) %(refname) %(*objectname)", "refs/heads", "refs/tags")
 	if err != nil {
 		return nil, err
 	}
@@ -195,11 +195,15 @@ func readRefs(gitDir string) (*gitdns.RefList, error) {
 		if line == "" {
 			continue
 		}
-		sha, name, ok := strings.Cut(line, " ")
-		if !ok {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
 			return nil, fmt.Errorf("serve-git: unexpected for-each-ref line %q", line)
 		}
-		refs.Refs = append(refs.Refs, gitdns.Ref{Name: name, SHA: sha})
+		ref := gitdns.Ref{Name: fields[1], SHA: fields[0]}
+		if len(fields) > 2 { // an annotated tag
+			ref.Peeled = fields[2]
+		}
+		refs.Refs = append(refs.Refs, ref)
 	}
 	if target, err := gitOutput("--git-dir", gitDir, "symbolic-ref", "-q", "HEAD"); err == nil {
 		if _, ok := refs.Lookup(target); ok {

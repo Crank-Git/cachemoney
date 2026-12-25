@@ -10,6 +10,9 @@ repository every 30 s (`-refresh`, 0 disables it). Objects go out before the ref
 points at them, so a client never sees a ref whose objects are missing. A repository name
 is one lowercase DNS label.
 
+In the ref list, each annotated tag is followed by a `<tag>^{}` line naming the commit it
+points at, so `git pull` brings in new tags with their history.
+
 | Flag | Default | Purpose |
 | --- | --- | --- |
 | `-repo` | `.` | Root of the git repository to serve (a working tree or a bare repository) |

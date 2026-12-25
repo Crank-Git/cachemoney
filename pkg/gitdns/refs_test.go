@@ -48,6 +48,35 @@ func TestRefListRoundTrip(t *testing.T) {
 	}
 }
 
+// TestRefListPeeledTags checks an annotated tag's peeled line comes right
+// after the tag, where git looks for it, and not in name order: "v1-rc" sorts
+// before "v1^{}".
+func TestRefListPeeledTags(t *testing.T) {
+	l := &RefList{Refs: []Ref{
+		{Name: "refs/tags/v1-rc", SHA: shaB},
+		{Name: "refs/tags/v1", SHA: shaB, Peeled: shaA},
+	}}
+	want := shaB + " refs/tags/v1\n" + shaA + " refs/tags/v1^{}\n" + shaB + " refs/tags/v1-rc\n"
+	if got := string(l.Marshal()); got != want {
+		t.Fatalf("Marshal:\n%s\nwant\n%s", got, want)
+	}
+	back, err := ParseRefList([]byte(want))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(back.Refs) != 2 || back.Refs[0].Peeled != shaA || back.Refs[1].Peeled != "" {
+		t.Fatalf("parsed %+v", back.Refs)
+	}
+	for name, bad := range map[string]Ref{
+		"bad sha":  {Name: "refs/tags/v1", SHA: shaB, Peeled: "nope"},
+		"a branch": {Name: "refs/heads/v1", SHA: shaB, Peeled: shaA},
+	} {
+		if (&RefList{Refs: []Ref{bad}}).Validate() == nil {
+			t.Errorf("%s: peeled ref accepted", name)
+		}
+	}
+}
+
 func TestParseRefListRejects(t *testing.T) {
 	line := func(sha, name string) string { return sha + " " + name + "\n" }
 	cases := map[string]string{
@@ -75,6 +104,10 @@ func TestParseRefListRejects(t *testing.T) {
 		"control char":        line(shaA, "refs/heads/a\x01"),
 		"blank line":          line(shaA, "refs/heads/a") + "\n",
 		"missing separator":   shaA + "\n",
+		"peeled line first":   line(shaA, "refs/tags/v1^{}"),
+		"peeled line astray":  line(shaA, "refs/tags/v1") + line(shaA, "refs/tags/v1-rc") + line(shaB, "refs/tags/v1^{}"),
+		"peeled twice":        line(shaA, "refs/tags/v1") + line(shaB, "refs/tags/v1^{}") + line(shaB, "refs/tags/v1^{}"),
+		"peeled branch":       line(shaA, "refs/heads/v1") + line(shaB, "refs/heads/v1^{}"),
 	}
 	for name, raw := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -91,6 +124,7 @@ func FuzzParseRefListCanonical(f *testing.F) {
 	f.Add([]byte("@refs/heads/main HEAD\n" + shaA + " refs/heads/main\n"))
 	f.Add([]byte(shaA + " HEAD\n" + shaB + " refs/tags/v1\n"))
 	f.Add([]byte(shaA + " refs/heads/b\n" + shaA + " refs/heads/a\n"))
+	f.Add([]byte(shaA + " refs/tags/v1\n" + shaB + " refs/tags/v1^{}\n" + shaA + " refs/tags/v1-rc\n"))
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		l, err := ParseRefList(raw)
 		if err != nil {
