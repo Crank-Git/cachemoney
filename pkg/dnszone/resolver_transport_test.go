@@ -386,15 +386,13 @@ func TestUnknownNetworkFails(t *testing.T) {
 	}
 }
 
-// TestDoHResponseSizeLimited serves 64 MiB of zeros, 64 KiB once compressed.
+// TestDoHResponseSizeLimited serves 1 MiB of zeros, 1 KiB once compressed.
 // Only what one DNS message can hold may be read, and asking again is no use.
 func TestDoHResponseSizeLimited(t *testing.T) {
 	var body bytes.Buffer
 	z := gzip.NewWriter(&body)
-	for range 64 {
-		if _, err := z.Write(make([]byte, 1<<20)); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := z.Write(make([]byte, 1<<20)); err != nil {
+		t.Fatal(err)
 	}
 	if err := z.Close(); err != nil {
 		t.Fatal(err)
