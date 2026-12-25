@@ -78,9 +78,9 @@ func TestDefaultRepoName(t *testing.T) {
 			t.Fatal(err)
 		}
 		git(t, p, "init", "-q")
-		got, err := defaultRepoName(p)
-		if err != nil || got != want {
-			t.Fatalf("defaultRepoName(%q) = %q, %v; want %q", dir, got, err, want)
+		got := defaultRepoName(p, filepath.Join(p, ".git"))
+		if got != want {
+			t.Fatalf("defaultRepoName(%q) = %q, want %q", dir, got, want)
 		}
 		if !gitdns.ValidRepoName(got) {
 			t.Fatalf("%q is not a valid repo name", got)
@@ -307,5 +307,75 @@ func TestServeGitRepoForms(t *testing.T) {
 				t.Fatalf("main = %s, want %s", got, want)
 			}
 		})
+	}
+}
+
+// TestServeGitNamesBareRepo checks a repository without a working tree gets a
+// default name, without the ".git" that bare repositories end in.
+func TestServeGitNamesBareRepo(t *testing.T) {
+	src := refsRepo(t)
+	dir := t.TempDir()
+	git(t, dir, "clone", "-q", "--bare", src, "demo.git")
+	git(t, dir, "clone", "-q", "--bare", src, "plain")
+	git(t, dir, "clone", "-q", src, "work")
+	for repo, want := range map[string]string{"demo.git": "demo", "plain": "plain", "work/.git": "work"} {
+		t.Run(repo, func(t *testing.T) {
+			g, err := startGitServer([]string{"-repo", filepath.Join(dir, repo), "-addr", "127.0.0.1:0", "-refresh", "0"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer g.srv.Shutdown()
+			if g.cfg.name != want {
+				t.Fatalf("name = %q, want %q", g.cfg.name, want)
+			}
+		})
+	}
+}
+
+// TestServeGitIgnoresReplaceRefs serves a repository with a `git replace`
+// entry. Git then returns the replacement's bytes for the original id, which
+// failed the hash check and stopped the server.
+func TestServeGitIgnoresReplaceRefs(t *testing.T) {
+	src := refsRepo(t)
+	git(t, src, "commit", "-q", "--allow-empty", "-m", "two")
+	git(t, src, "replace", "--graft", "HEAD")
+	g, err := startGitServer([]string{"-repo", src, "-name", "demo", "-addr", "127.0.0.1:0", "-refresh", "0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.srv.Shutdown()
+	res := dnszone.NewResolver("127.0.0.1:"+strconv.Itoa(g.srv.Port()), dnszone.Zone("example.com"), 2*time.Second).WithObjectSuffix("g")
+	head := git(t, src, "rev-parse", "HEAD")
+	objs, err := gitdns.Fetch(res, head, objectstore.TXT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(objs[head].Parents); n != 1 {
+		t.Fatalf("served commit has %d parents, want the original's 1", n)
+	}
+}
+
+// TestReadRefsUnlistedHead points HEAD at a ref that is neither a branch nor a
+// tag. Git advertises the commit, so it is listed the way a detached HEAD is.
+func TestReadRefsUnlistedHead(t *testing.T) {
+	src := refsRepo(t)
+	git(t, src, "commit", "-q", "--allow-empty", "-m", "two")
+	git(t, src, "update-ref", "refs/custom/x", "HEAD")
+	git(t, src, "symbolic-ref", "HEAD", "refs/custom/x")
+	refs, err := readRefs(filepath.Join(src, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mustLookup(t, refs, "HEAD"); got != git(t, src, "rev-parse", "refs/custom/x") || refs.Head != "" {
+		t.Fatalf("HEAD = %s (symbolic %q)", got, refs.Head)
+	}
+
+	// A HEAD that names a branch with no commits yet is still left out.
+	git(t, src, "symbolic-ref", "HEAD", "refs/heads/unborn")
+	if refs, err = readRefs(filepath.Join(src, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := refs.Lookup("HEAD"); ok || refs.Head != "" {
+		t.Fatalf("unborn HEAD listed:\n%s", refs.Marshal())
 	}
 }
