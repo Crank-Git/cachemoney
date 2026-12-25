@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -349,5 +350,17 @@ func TestRoundTripLargeFile(t *testing.T) {
 				t.Fatal("round-trip mismatch")
 			}
 		})
+	}
+}
+
+// TestPublishRejectsUnreadableIndex publishes an index built without NewIndex.
+// Clients refuse one that is out of order, so nothing may be published.
+func TestPublishRejectsUnreadableIndex(t *testing.T) {
+	srv, _, shutdown := startServer(t)
+	defer shutdown()
+	idx, files := testIndex()
+	slices.Reverse(idx.Entries)
+	if _, err := Publish(srv, idx, files, objectstore.TXT); err == nil || !strings.Contains(err.Error(), "out of order") {
+		t.Fatalf("err = %v, want out of order", err)
 	}
 }
