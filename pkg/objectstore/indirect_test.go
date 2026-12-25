@@ -80,7 +80,7 @@ func TestIndirectManifestLargeRoundTrip(t *testing.T) {
 // TestRecordPayloadFitsAAAASequence checks the largest record payload encodes
 // to far fewer than the 256 AAAA records the sequence byte can number.
 func TestRecordPayloadFitsAAAASequence(t *testing.T) {
-	addrs := EncodeAAAA(Frame{Payload: make([]byte, MaxRecordPayload)})
+	addrs := EncodeAAAA(make([]byte, MaxRecordPayload))
 	if len(addrs) > 255 {
 		t.Fatalf("%d AAAA records would wrap the sequence byte", len(addrs))
 	}

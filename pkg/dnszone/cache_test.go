@@ -16,12 +16,12 @@ func TestCachePutGet(t *testing.T) {
 	manifest, _ := objectstore.Build([]byte("object"))
 	want := []byte("reassembled bytes")
 
-	if _, _, ok := c.Get(manifest.ID()); ok {
+	if _, ok := c.Get(manifest.ID()); ok {
 		t.Fatal("empty cache should miss")
 	}
 
-	c.Put(manifest, want, time.Minute)
-	_, obj, ok := c.Get(manifest.ID())
+	c.Put(manifest.ID(), want, time.Minute)
+	obj, ok := c.Get(manifest.ID())
 	if !ok {
 		t.Fatal("expected a hit after Put")
 	}
@@ -41,16 +41,16 @@ func TestCacheExpiry(t *testing.T) {
 	c.now = func() time.Time { return base }
 	manifest, _ := objectstore.Build([]byte("object"))
 
-	c.Put(manifest, []byte("data"), 60*time.Second)
+	c.Put(manifest.ID(), []byte("data"), 60*time.Second)
 
 	// Before expiry: a hit.
-	if _, _, ok := c.Get(manifest.ID()); !ok {
+	if _, ok := c.Get(manifest.ID()); !ok {
 		t.Fatal("expected a hit before expiry")
 	}
 
 	// After the TTL lapses: a miss, and the entry is evicted.
 	base = base.Add(61 * time.Second)
-	if _, _, ok := c.Get(manifest.ID()); ok {
+	if _, ok := c.Get(manifest.ID()); ok {
 		t.Fatal("expected a miss after expiry")
 	}
 	if c.Len() != 0 {
@@ -64,12 +64,12 @@ func TestCacheZeroTTLIsNoop(t *testing.T) {
 	c := NewCache(0)
 	manifest, _ := objectstore.Build([]byte("object"))
 
-	c.Put(manifest, []byte("data"), 0)
-	c.Put(manifest, []byte("data"), -time.Second)
+	c.Put(manifest.ID(), []byte("data"), 0)
+	c.Put(manifest.ID(), []byte("data"), -time.Second)
 	if c.Len() != 0 {
 		t.Fatalf("zero/negative TTL must not cache, Len=%d", c.Len())
 	}
-	if _, _, ok := c.Get(manifest.ID()); ok {
+	if _, ok := c.Get(manifest.ID()); ok {
 		t.Fatal("zero-TTL entry must miss")
 	}
 }
@@ -80,10 +80,10 @@ func TestCacheUpdateRefreshesDataAndRecency(t *testing.T) {
 	c := NewCache(0)
 	manifest, _ := objectstore.Build([]byte("object"))
 
-	c.Put(manifest, []byte("v1"), time.Hour)
-	c.Put(manifest, []byte("v2"), time.Hour)
+	c.Put(manifest.ID(), []byte("v1"), time.Hour)
+	c.Put(manifest.ID(), []byte("v2"), time.Hour)
 
-	_, obj, ok := c.Get(manifest.ID())
+	obj, ok := c.Get(manifest.ID())
 	if !ok || string(obj) != "v2" {
 		t.Fatalf("update: got %q ok=%v, want v2", obj, ok)
 	}
@@ -100,24 +100,24 @@ func TestCacheLRUEviction(t *testing.T) {
 	b, _ := objectstore.Build([]byte("b"))
 	cc, _ := objectstore.Build([]byte("c"))
 
-	c.Put(a, []byte("1"), time.Hour)
-	c.Put(b, []byte("2"), time.Hour)
+	c.Put(a.ID(), []byte("1"), time.Hour)
+	c.Put(b.ID(), []byte("2"), time.Hour)
 
 	// Touch a so it becomes the most-recently-used; b is now the LRU.
-	if _, _, ok := c.Get(a.ID()); !ok {
+	if _, ok := c.Get(a.ID()); !ok {
 		t.Fatal("expected a hit on a")
 	}
 
 	// Insert c, which must evict b (the least-recently-used).
-	c.Put(cc, []byte("3"), time.Hour)
+	c.Put(cc.ID(), []byte("3"), time.Hour)
 
-	if _, _, ok := c.Get(b.ID()); ok {
+	if _, ok := c.Get(b.ID()); ok {
 		t.Fatal("b should have been evicted as LRU")
 	}
-	if _, _, ok := c.Get(a.ID()); !ok {
+	if _, ok := c.Get(a.ID()); !ok {
 		t.Fatal("a should still be cached")
 	}
-	if _, _, ok := c.Get(cc.ID()); !ok {
+	if _, ok := c.Get(cc.ID()); !ok {
 		t.Fatal("c should still be cached")
 	}
 }
@@ -133,8 +133,8 @@ func TestCacheConcurrent(t *testing.T) {
 				// Build produces a manifest whose id is its content hash, so the
 				// ids are spread across the cache and force eviction.
 				m, _ := objectstore.Build([]byte(strconv.Itoa(g) + "/" + strconv.Itoa(i)))
-				c.Put(m, []byte{byte(g), byte(i)}, time.Hour)
-				_, _, _ = c.Get(m.ID())
+				c.Put(m.ID(), []byte{byte(g), byte(i)}, time.Hour)
+				_, _ = c.Get(m.ID())
 			}
 		}(g)
 	}

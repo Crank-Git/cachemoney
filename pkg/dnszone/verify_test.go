@@ -142,6 +142,16 @@ func TestLoadStoreServesManifestUnderFileHash(t *testing.T) {
 	if servedUnderReMarshal && fileID != m.ID() {
 		t.Fatal("manifest served under a re-marshaled id that does not hash its bytes")
 	}
+
+	// A cached object is found again under the id it was asked for.
+	res = res.WithCache(NewCache(0))
+	if _, err := res.FetchByID(fileID, objectstore.TXT); err != nil {
+		t.Fatal(err)
+	}
+	srv.Forget(srv.manifestName(fileID))
+	if got, err := res.FetchByID(fileID, objectstore.TXT); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("second fetch missed the cache: %v", err)
+	}
 }
 
 func jsonIndent(m *objectstore.Manifest) ([]byte, error) {
