@@ -200,3 +200,53 @@ func TestCloneWithReference(t *testing.T) {
 	}
 	git(t, filepath.Join(parent, "clone"), "fsck", "--full", "--no-dangling")
 }
+
+// TestUnsupportedOptionsWarn checks that flags the helper cannot honor are
+// reported once, and that the full history still arrives. Git itself does not
+// say when a helper ignores them.
+func TestUnsupportedOptionsWarn(t *testing.T) {
+	src := refsRepo(t)
+	git(t, src, "commit", "-q", "--allow-empty", "-m", "two")
+	c := newDNSClient(t, src)
+	cases := map[string]struct {
+		args []string
+		warn string
+	}{
+		"plain":         {nil, ""},
+		"depth":         {[]string{"--depth", "1"}, "--depth"},
+		"shallow since": {[]string{"--shallow-since", "2019-01-01"}, "--shallow-since"},
+		"filter":        {[]string{"--filter", "blob:none"}, "--filter"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			out := c.mustGit(dir, append(append([]string{"clone", "-q"}, tc.args...), "dns://demo", "clone")...)
+			if tc.warn == "" && out != "" {
+				t.Fatalf("plain clone printed %q", out)
+			}
+			if tc.warn != "" && (strings.Count(out, "warning") != 1 || !strings.Contains(out, tc.warn+" is not supported")) {
+				t.Fatalf("clone printed %q, want one warning about %s", out, tc.warn)
+			}
+			clone := filepath.Join(dir, "clone")
+			if n := git(t, clone, "rev-list", "--count", "HEAD"); n != "2" {
+				t.Fatalf("clone has %s commits, want 2", n)
+			}
+			if out := c.mustGit(clone, "fetch", "-q", "--depth", "1"); !strings.Contains(out, "--depth is not supported") {
+				t.Fatalf("fetch --depth printed %q, want a warning", out)
+			}
+		})
+	}
+}
+
+// TestCloneWithEmptyTree clones a commit with no files. Git answers for the
+// empty tree whether it is stored or not, so the helper used to skip it and
+// git fsck reported it missing.
+func TestCloneWithEmptyTree(t *testing.T) {
+	src := t.TempDir()
+	git(t, src, "init", "-q", "-b", "main")
+	git(t, src, "commit", "-q", "--allow-empty", "-m", "empty")
+	c := newDNSClient(t, src)
+	parent := t.TempDir()
+	c.mustGit(parent, "clone", "-q", "dns://demo", "clone")
+	git(t, filepath.Join(parent, "clone"), "fsck", "--full", "--no-dangling")
+}
