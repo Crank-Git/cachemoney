@@ -434,7 +434,7 @@ func TestDispatchFetchEmpty(t *testing.T) {
 // withCleanGitDir clears all GIT_* variables from the process environment and
 // points GIT_DIR at dir for the duration of the test, restoring the environment
 // afterwards. This lets a test exercise the helper's in-process fetch path,
-// which installs objects via `git unpack-objects` into the GIT_DIR git sets.
+// which installs objects via `git index-pack` into the GIT_DIR git sets.
 func withCleanGitDir(t *testing.T, dir string) {
 	t.Helper()
 	saved := os.Environ()
@@ -470,7 +470,7 @@ func gitObjectExists(t *testing.T, dir, sha string) bool {
 // TestDispatchFetchInstallObjects drives the helper's fetch path in-process:
 // it publishes a repo to a local server, then dispatches a "fetch" command with
 // GIT_DIR pointed at a clone repo and verifies that the reachable objects were
-// installed into that repo's object store via `git unpack-objects`. This is the
+// installed into that repo's object store via `git index-pack`. This is the
 // remote-helper path that the end-to-end clone test exercises only as a
 // subprocess (invisible to the coverage profiler).
 func TestDispatchFetchInstallObjects(t *testing.T) {
@@ -526,10 +526,9 @@ func TestDispatchFetchInstallObjects(t *testing.T) {
 }
 
 // TestCmdFetchInstallObjectsError verifies that cmdFetch propagates an
-// installObjects failure: the pack is built successfully, but `git
-// unpack-objects` (run against a bad GIT_DIR) fails, so cmdFetch returns that
-// error at the installObjects check rather than emitting the completion
-// newline.
+// failure to use the local repository: every git command run against a bad
+// GIT_DIR fails, so cmdFetch returns an error rather than emitting the
+// completion newline.
 func TestCmdFetchInstallObjectsError(t *testing.T) {
 	const zone = "example.com"
 
@@ -551,8 +550,7 @@ func TestCmdFetchInstallObjectsError(t *testing.T) {
 	r := dnszone.NewResolver("127.0.0.1:"+strconv.Itoa(srv.Port()), dnszone.Zone(zone), 0).
 		WithObjectSuffix("g")
 
-	// GIT_DIR points at a path that is not a git repository, so installObjects
-	// fails after buildPack has already succeeded.
+	// GIT_DIR points at a path that is not a git repository.
 	withCleanGitDir(t, filepath.Join(t.TempDir(), "not-a-git-repo"))
 
 	h := &helper{id: root, r: r, transport: objectstore.TXT}
@@ -647,13 +645,13 @@ func TestCmdFetchFetchError(t *testing.T) {
 }
 
 // TestInstallObjectsError checks that installObjects returns an error when
-// `git unpack-objects` fails -- here because GIT_DIR is not a git repository.
+// `git index-pack` fails -- here because GIT_DIR is not a git repository.
 func TestInstallObjectsError(t *testing.T) {
 	withCleanGitDir(t, filepath.Join(t.TempDir(), "not-a-git-repo"))
 	h := &helper{id: testSHA, transport: objectstore.TXT}
-	// A minimal PACK header; unpack-objects rejects the bad GIT_DIR first.
+	// A minimal PACK header; index-pack rejects the bad GIT_DIR first.
 	pack := []byte("PACK\x00\x00\x00\x01\x00\x00\x00\x14")
 	if err := h.installObjects(pack); err == nil {
-		t.Fatal("installObjects in non-repo: nil error, want unpack error")
+		t.Fatal("installObjects in non-repo: nil error, want index-pack error")
 	}
 }
