@@ -35,11 +35,15 @@ func resolverSuffix(r *dnszone.Resolver) *dnszone.Resolver { return r.WithObject
 // Publish stores each file listed in idx over DNS under <sha256>.f.<zone> and
 // the index itself under <indexhash>.f.<zone>, using tr. It verifies every
 // file's sha256 and size against the index first, so a corrupt source file is
-// rejected before anything is published. It returns the index's hash so the
-// caller and clients know where to find the index.
+// rejected before anything is published, as is an index that clients would
+// refuse (see pkgindex.NewIndex). It returns the index's hash so the caller and
+// clients know where to find the index.
 func Publish(s *dnszone.Server, idx *pkgindex.Index, files map[string][]byte, tr objectstore.Transport) (string, error) {
 	zone := dnszone.Zone(s.ZoneName())
 
+	if _, err := pkgindex.ParseIndex(idx.Marshal()); err != nil {
+		return "", fmt.Errorf("mirror: index: %w", err)
+	}
 	// Verify every file against the index before publishing anything, so a
 	// corrupt source is rejected up front rather than half-published.
 	for _, e := range idx.Entries {
