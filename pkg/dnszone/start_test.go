@@ -3,6 +3,7 @@ package dnszone
 import (
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -153,4 +154,82 @@ func assertAnswersOnBoth(t *testing.T, srv *Server, addr string) {
 			t.Fatalf("%s query to %s: %d answers", network, addr, len(resp.Answer))
 		}
 	}
+}
+
+// TestStartOnLinkLocalAddress starts on an IPv6 address that needs a zone
+// (fe80::1%lo0). The zone was dropped before binding TCP, so Start failed.
+func TestStartOnLinkLocalAddress(t *testing.T) {
+	var addr string
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ifi := range ifaces {
+		if addr != "" || ifi.Flags&net.FlagPointToPoint != 0 { // a tunnel cannot reach itself
+			continue
+		}
+		addrs, err := ifi.Addrs()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range addrs {
+			ip := a.(*net.IPNet).IP
+			if ip.To4() != nil || !ip.IsLinkLocalUnicast() {
+				continue
+			}
+			candidate := net.JoinHostPort(ip.String()+"%"+ifi.Name, "0")
+			if pc, err := net.ListenPacket("udp", candidate); err == nil {
+				pc.Close()
+				addr = candidate
+			}
+		}
+	}
+	if addr == "" {
+		t.Skip("no usable IPv6 link-local address")
+	}
+	srv := NewServer(Zone("example.com"), 0)
+	if err := startWithin(t, srv, addr, 3*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Shutdown()
+	assertAnswersOnBoth(t, srv, srv.srv.PacketConn.LocalAddr().String())
+}
+
+// TestFailedReportsDeadListener breaks each listener of a running server. The
+// other one kept answering and nothing said that half the server was gone.
+func TestFailedReportsDeadListener(t *testing.T) {
+	for _, network := range []string{"udp", "tcp"} {
+		t.Run(network, func(t *testing.T) {
+			srv := NewServer(Zone("example.com"), 0)
+			if err := srv.Start("127.0.0.1:0"); err != nil {
+				t.Fatal(err)
+			}
+			defer srv.Shutdown()
+			if network == "udp" {
+				srv.srv.PacketConn.Close()
+			} else {
+				srv.srvTCP.Listener.Close()
+			}
+			select {
+			case err := <-srv.Failed():
+				if !strings.Contains(err.Error(), network) {
+					t.Fatalf("error %q does not name %s", err, network)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("dead listener not reported")
+			}
+		})
+	}
+	t.Run("not by Shutdown", func(t *testing.T) {
+		srv := NewServer(Zone("example.com"), 0)
+		if err := srv.Start("127.0.0.1:0"); err != nil {
+			t.Fatal(err)
+		}
+		srv.Shutdown()
+		select {
+		case err := <-srv.Failed():
+			t.Fatalf("Shutdown reported as a failure: %v", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+	})
 }

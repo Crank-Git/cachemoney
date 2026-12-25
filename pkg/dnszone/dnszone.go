@@ -16,7 +16,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strconv"
+	"slices"
 	"strings"
 	"sync"
 
@@ -50,6 +50,7 @@ type Server struct {
 	zone    Zone
 	ttl     uint32
 	ns      string
+	nsIPs   []net.IP
 	mu      sync.RWMutex
 	records map[string][]dns.RR
 	// ents counts, for each name between a record and the apex, how many
@@ -59,6 +60,7 @@ type Server struct {
 	ents   map[string]int
 	srv    *dns.Server
 	srvTCP *dns.Server
+	failed chan error
 }
 
 // NewServer creates a server for zone. ttl overrides the default if > 0.
@@ -77,21 +79,30 @@ func NewServer(zone Zone, ttl uint32) *Server {
 
 // SetNameserver sets the host name the server reports in its NS and SOA
 // records at the zone apex (default "ns.<zone>"). It should be the name the
-// parent zone delegates to.
-func (s *Server) SetNameserver(host string) {
+// parent zone delegates to. A host inside the zone needs its addresses here:
+// this server is the one that resolvers ask for them.
+func (s *Server) SetNameserver(host string, ips ...net.IP) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ns = dns.Fqdn(host)
+	s.nsIPs = ips
 }
 
 // apex is the zone's lowercased fully-qualified name.
 func (s *Server) apex() string { return nameKey(dns.Fqdn(string(s.zone))) }
 
-// setRecords stores rrs under key, tracking the empty non-terminals above a
-// new name. Callers hold the write lock.
+// setRecords stores rrs, which share one type, under key in place of any
+// records of that type, tracking the empty non-terminals above a new name.
+// Callers hold the write lock.
 func (s *Server) setRecords(key string, rrs []dns.RR) {
-	if _, exists := s.records[key]; !exists {
+	old, exists := s.records[key]
+	if !exists {
 		s.walkENTs(key, 1)
+	}
+	for _, rr := range old {
+		if rr.Header().Rrtype != rrs[0].Header().Rrtype {
+			rrs = append(rrs, rr)
+		}
 	}
 	s.records[key] = rrs
 }
@@ -154,7 +165,7 @@ func (s *Server) PublishRaw(fqdn string, payload []byte, tr objectstore.Transpor
 // PublishRawTTL is PublishRaw with ttl on the record at fqdn, for a name whose
 // content changes (a repository's refs). Only that record gets ttl: the chunks
 // and any inner manifests are content-addressed and keep the server's TTL. A
-// later publish to the same name replaces it.
+// later publish to the same name over the same transport replaces it.
 func (s *Server) PublishRawTTL(fqdn string, payload []byte, tr objectstore.Transport, ttl uint32) error {
 	m, chunks := objectstore.Build(payload)
 	if err := s.publishObject(fqdn, m, chunks, tr, ttl); err != nil {
@@ -163,12 +174,21 @@ func (s *Server) PublishRawTTL(fqdn string, payload []byte, tr objectstore.Trans
 	return nil
 }
 
-// Has reports whether the server holds a record at fqdn.
-func (s *Server) Has(fqdn string) bool {
+// Has reports whether the server holds a record at fqdn for transport tr.
+func (s *Server) Has(fqdn string, tr objectstore.Transport) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	_, ok := s.records[nameKey(fqdn)]
-	return ok
+	return slices.ContainsFunc(s.records[nameKey(fqdn)], func(rr dns.RR) bool {
+		return rr.Header().Rrtype == rrType(tr)
+	})
+}
+
+// rrType is the DNS record type that carries transport tr.
+func rrType(tr objectstore.Transport) uint16 {
+	if tr == objectstore.AAAA {
+		return dns.TypeAAAA
+	}
+	return dns.TypeTXT
 }
 
 // publishObject stores an object's chunks and then its manifest at fqdn, the
@@ -307,14 +327,12 @@ func (s *Server) CorruptAt(fqdn string) error {
 // sequence prefix, so the decoded bytes change and the content hash no longer
 // matches the object.
 func (s *Server) corruptRecord(fqdn string) error {
-	recs, ok := s.records[nameKey(fqdn)]
-	if !ok {
-		return fmt.Errorf("no record for %s", fqdn)
+	recs := s.records[nameKey(fqdn)]
+	i := slices.IndexFunc(recs, func(rr dns.RR) bool { return rr.Header().Rrtype == dns.TypeTXT })
+	if i < 0 {
+		return fmt.Errorf("no TXT record for %s", fqdn)
 	}
-	txt, ok := recs[0].(*dns.TXT)
-	if !ok {
-		return fmt.Errorf("record for %s is not TXT", fqdn)
-	}
+	txt := recs[i].(*dns.TXT)
 	if len(txt.Txt) == 0 {
 		return fmt.Errorf("no TXT strings for %s", fqdn)
 	}
@@ -385,23 +403,33 @@ func (s *Server) Start(addr string) error {
 	// AAAA sets fit in a single UDP answer without truncation.
 	udp := &dns.Server{PacketConn: pc, Handler: mux, NotifyStartedFunc: notify, UDPSize: 4096}
 	tcp := &dns.Server{Listener: ln, Handler: mux, NotifyStartedFunc: notify, UDPSize: 4096}
-	errc := make(chan error, 2)
-	go func() { errc <- udp.ActivateAndServe() }()
-	go func() { errc <- tcp.ActivateAndServe() }()
+	failed := make(chan error, 2)
+	serve := func(network string, srv *dns.Server) {
+		if err := srv.ActivateAndServe(); err != nil { // nil after Shutdown
+			failed <- fmt.Errorf("dnszone: serve %s %s: %w", network, addr, err)
+		}
+	}
+	go serve("udp", udp)
+	go serve("tcp", tcp)
 	for n := 0; n < 2; n++ {
 		select {
 		case <-started:
-		case err := <-errc:
+		case err := <-failed:
 			_ = pc.Close()
 			_ = ln.Close()
-			return fmt.Errorf("dnszone: serve %s: %w", addr, err)
+			return err
 		}
 	}
 
 	s.srv = udp
 	s.srvTCP = tcp
+	s.failed = failed
 	return nil
 }
+
+// Failed delivers the error of a listener that stopped after Start, other than
+// by Shutdown. The other listener is still running then, but clients need both.
+func (s *Server) Failed() <-chan error { return s.failed }
 
 // ephemeralBindAttempts bounds how often Start retries an ephemeral port whose
 // TCP side turns out to be taken.
@@ -425,8 +453,7 @@ func listenUDPAndTCP(addr string) (net.PacketConn, net.Listener, error) {
 		if err != nil {
 			return nil, nil, fmt.Errorf("dnszone: listen udp %s: %w", addr, err)
 		}
-		ua := pc.LocalAddr().(*net.UDPAddr)
-		tcpAddr := net.JoinHostPort(ua.IP.String(), strconv.Itoa(ua.Port))
+		tcpAddr := pc.LocalAddr().String()
 		ln, err := net.Listen("tcp", tcpAddr)
 		if err == nil {
 			return pc, ln, nil
@@ -463,9 +490,11 @@ func (s *Server) handle(w dns.ResponseWriter, req *dns.Msg) {
 // TCP length prefix, or a DoH body).
 //
 //   - Opcodes other than QUERY get NOTIMP; anything but one question FORMERR.
-//   - Names outside the zone get REFUSED (not authoritative).
+//   - Names outside the zone, and classes other than IN, get REFUSED (not
+//     authoritative).
 //   - The apex answers SOA and NS.
 //   - A stored name answers its records when the type matches, else NODATA.
+//   - The nameserver's own name answers its addresses, else NODATA.
 //   - An empty non-terminal (a name above stored records) answers NODATA.
 //   - Any other name in the zone answers NXDOMAIN.
 //
@@ -498,7 +527,7 @@ func (s *Server) answer(req *dns.Msg) *dns.Msg {
 	}
 	q := req.Question[0]
 	key, apex := nameKey(q.Name), s.apex()
-	if !dns.IsSubDomain(apex, key) {
+	if !dns.IsSubDomain(apex, key) || q.Qclass != dns.ClassINET && q.Qclass != dns.ClassANY {
 		m.Rcode = dns.RcodeRefused
 		return m
 	}
@@ -516,6 +545,17 @@ func (s *Server) answer(req *dns.Msg) *dns.Msg {
 		c.Header().Name = q.Name
 		m.Answer = append(m.Answer, c)
 	}
+	if key == nameKey(s.ns) {
+		for _, ip := range s.nsIPs {
+			var rr dns.RR = &dns.AAAA{Hdr: dns.RR_Header{Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: s.ttl}, AAAA: ip}
+			if ip.To4() != nil {
+				rr = &dns.A{Hdr: dns.RR_Header{Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: s.ttl}, A: ip}
+			}
+			if q.Qtype == dns.TypeANY || rr.Header().Rrtype == q.Qtype {
+				add(rr)
+			}
+		}
+	}
 	if key == apex {
 		if q.Qtype == dns.TypeSOA || q.Qtype == dns.TypeANY {
 			add(s.soa())
@@ -529,7 +569,7 @@ func (s *Server) answer(req *dns.Msg) *dns.Msg {
 				add(rr)
 			}
 		}
-	} else if s.ents[key] == 0 {
+	} else if s.ents[key] == 0 && key != nameKey(s.ns) {
 		m.Rcode = dns.RcodeNameError
 	}
 	if len(m.Answer) == 0 {
