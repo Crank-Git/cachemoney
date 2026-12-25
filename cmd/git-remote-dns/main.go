@@ -31,6 +31,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -49,6 +50,16 @@ type helper struct {
 	r         *dnszone.Resolver
 	transport objectstore.Transport
 	out       *bufio.Writer
+	warned    []string // git flags already reported as ignored
+}
+
+// limitFlags maps the protocol options that ask for less than everything to
+// the git flags that set them.
+var limitFlags = map[string]string{
+	"depth":        "--depth",
+	"deepen-since": "--shallow-since",
+	"deepen-not":   "--shallow-exclude",
+	"filter":       "--filter",
 }
 
 // config holds the helper's environment-driven settings.
@@ -258,7 +269,19 @@ func (h *helper) dispatch(line string, sc *bufio.Reader) error {
 	switch fields[0] {
 	case "capabilities":
 		fmt.Fprintln(h.out, "fetch")
+		fmt.Fprintln(h.out, "option")
 		fmt.Fprintln(h.out) // capabilities end with a blank line
+	case "option": // "option <name> <value>"
+		if len(fields) < 2 {
+			return fmt.Errorf("malformed command %q", line)
+		}
+		// None are supported. Git keeps quiet about that, so say when one the
+		// user asked for has no effect. Git can send an option twice.
+		if flag := limitFlags[fields[1]]; flag != "" && !slices.Contains(h.warned, flag) {
+			h.warned = append(h.warned, flag)
+			fmt.Fprintf(os.Stderr, "warning: %s is not supported over dns:// and is ignored\n", flag)
+		}
+		fmt.Fprintln(h.out, "unsupported")
 	case "list":
 		if err := h.cmdList(h.out); err != nil {
 			return err

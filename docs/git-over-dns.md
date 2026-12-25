@@ -36,6 +36,8 @@ Git launches the helper as `git-remote-dns <remote> dns://<repo-or-sha>`. It ans
 - `fetch`: every object reachable from the requested refs but not from the local
   repository's refs, written into git's object store with `git index-pack`. Git's fetch
   path never consumes the pack the helper emits.
+- `option`: always `unsupported`. The helper fetches the full history, so it warns that
+  `--depth`, `--shallow-since`, `--shallow-exclude`, and `--filter` are ignored.
 
 With `fetch.fsckObjects` or `transfer.fsckObjects` set, the helper checks objects as git
 does for other transports (`index-pack --strict`). It does not read the `fetch.fsck.*`
