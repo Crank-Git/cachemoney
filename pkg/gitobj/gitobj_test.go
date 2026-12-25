@@ -315,6 +315,18 @@ func TestParseCommitNoSeparator(t *testing.T) {
 	}
 }
 
+// TestParseCommitHeaderOnly parses a commit that ends right after its headers,
+// with no blank line. Old versions of git wrote these and git fsck accepts them.
+func TestParseCommitHeaderOnly(t *testing.T) {
+	o, err := ReadObject(rawBytes(Commit, []byte("tree "+refTree2+"\nauthor A <a@example.com> 0 +0000\ncommitter C <c@example.com> 0 +0000\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Tree != refTree2 || o.Committer != "C <c@example.com> 0 +0000" || o.Message != "" {
+		t.Fatalf("parsed %+v", o)
+	}
+}
+
 // TestParseCommitMalformedHeader ensures a header line without a key/value
 // separator is rejected.
 func TestParseCommitMalformedHeader(t *testing.T) {

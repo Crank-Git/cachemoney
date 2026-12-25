@@ -156,7 +156,7 @@ func ParseCommit(raw []byte) (*Object, error) {
 	if idx < 0 {
 		// No blank line separator: treat the whole thing as header with an
 		// empty message, so field parsing still runs.
-		headerPart = header
+		headerPart = strings.TrimSuffix(header, "\n")
 		msgPart = ""
 	} else {
 		headerPart = header[:idx]

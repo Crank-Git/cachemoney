@@ -108,9 +108,7 @@ func startGitServer(args []string) (*gitServer, error) {
 		return nil, err
 	}
 	if cfg.name == "" {
-		if cfg.name, err = defaultRepoName(cfg.repo); err != nil {
-			return nil, err
-		}
+		cfg.name = defaultRepoName(cfg.repo, gitDir)
 	}
 	if !gitdns.ValidRepoName(cfg.name) {
 		return nil, fmt.Errorf("serve-git: %q is not a valid repository name (one lowercase DNS label: a-z, 0-9, inner hyphens; not a 40-hex SHA)", cfg.name)
@@ -184,7 +182,8 @@ func resolveGitDir(repo string) (string, error) {
 }
 
 // readRefs lists the branches and tags in gitDir and its HEAD: symbolic when
-// it names a listed branch, otherwise (detached) the commit it is at.
+// it names one of them, otherwise (detached, or on some other ref) the commit
+// it is at.
 func readRefs(gitDir string) (*gitdns.RefList, error) {
 	out, err := gitOutput("--git-dir", gitDir, "for-each-ref", "--format=%(objectname) %(refname) %(*objectname)", "refs/heads", "refs/tags")
 	if err != nil {
@@ -205,10 +204,9 @@ func readRefs(gitDir string) (*gitdns.RefList, error) {
 		}
 		refs.Refs = append(refs.Refs, ref)
 	}
-	if target, err := gitOutput("--git-dir", gitDir, "symbolic-ref", "-q", "HEAD"); err == nil {
-		if _, ok := refs.Lookup(target); ok {
-			refs.Head = target
-		}
+	target, _ := gitOutput("--git-dir", gitDir, "symbolic-ref", "-q", "HEAD") // fails when detached
+	if _, ok := refs.Lookup(target); ok {
+		refs.Head = target
 	} else if sha, err := gitOutput("--git-dir", gitDir, "rev-parse", "--verify", "-q", "HEAD^{commit}"); err == nil {
 		refs.Refs = append(refs.Refs, gitdns.Ref{Name: "HEAD", SHA: sha})
 	}
@@ -220,10 +218,11 @@ func readRefs(gitDir string) (*gitdns.RefList, error) {
 
 // defaultRepoName derives a repository name from the repository's directory:
 // lowercased, with runs of other characters turned into hyphens.
-func defaultRepoName(repo string) (string, error) {
+func defaultRepoName(repo, gitDir string) string {
 	top, err := gitOutput("-C", repo, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return "", err
+		// No working tree: a bare repository, or a .git directory itself.
+		top = strings.TrimSuffix(gitDir, ".git")
 	}
 	var b strings.Builder
 	for _, c := range strings.ToLower(filepath.Base(top)) {
@@ -238,20 +237,22 @@ func defaultRepoName(repo string) (string, error) {
 	if len(name) > 63 {
 		name = strings.TrimRight(name[:63], "-")
 	}
-	return name, nil
+	return name
 }
 
 // repoEnvVars are the environment variables that make git read a repository
 // other than the one named on its command line.
 var repoEnvVars = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"}
 
-// gitCommand prepares a git command that repoEnvVars cannot redirect.
+// gitCommand prepares a git command that repoEnvVars cannot redirect and that
+// reads objects as they are stored, whatever `git replace` says.
 func gitCommand(args ...string) *exec.Cmd {
 	cmd := exec.Command("git", args...)
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		name, _, _ := strings.Cut(kv, "=")
 		return slices.Contains(repoEnvVars, name)
 	})
+	cmd.Env = append(cmd.Env, "GIT_NO_REPLACE_OBJECTS=1")
 	return cmd
 }
 
