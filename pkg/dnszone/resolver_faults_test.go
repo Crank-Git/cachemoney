@@ -51,6 +51,16 @@ func startFaultyServer(t *testing.T, srv *Server, fault func(network, name strin
 			}
 		})
 	}
+	f.addr = startHandlers(t, handler("tcp"), handler("udp"))
+	return f
+}
+
+// startHandler answers with h over UDP and TCP on one address, and returns it.
+func startHandler(t *testing.T, h dns.Handler) string { return startHandlers(t, h, h) }
+
+// startHandlers is startHandler with a handler for each network.
+func startHandlers(t *testing.T, tcp, udp dns.Handler) string {
+	t.Helper()
 	var ln net.Listener
 	var pc net.PacketConn
 	for try := 0; ; try++ {
@@ -66,15 +76,14 @@ func startFaultyServer(t *testing.T, srv *Server, fault func(network, name strin
 			t.Fatal(err)
 		}
 	}
-	for _, s := range []*dns.Server{{Listener: ln, Handler: handler("tcp")}, {PacketConn: pc, Handler: handler("udp")}} {
+	for _, s := range []*dns.Server{{Listener: ln, Handler: tcp}, {PacketConn: pc, Handler: udp}} {
 		started := make(chan struct{})
 		s.NotifyStartedFunc = func() { close(started) }
 		go func() { _ = s.ActivateAndServe() }()
 		<-started
 		t.Cleanup(func() { _ = s.Shutdown() })
 	}
-	f.addr = ln.Addr().String()
-	return f
+	return ln.Addr().String()
 }
 
 // queries returns how many queries arrived and how many names they asked for.

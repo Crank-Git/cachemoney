@@ -1,6 +1,7 @@
 package dnszone
 
 import (
+	"bytes"
 	"strconv"
 	"testing"
 	"time"
@@ -142,5 +143,25 @@ func TestCacheConcurrent(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if c.Len() > 64 {
 		t.Fatalf("cache exceeded capacity: Len=%d", c.Len())
+	}
+}
+
+// TestCacheHitsAreCopies edits the slices a caching resolver returns. A later
+// hit used to return the edited bytes.
+func TestCacheHitsAreCopies(t *testing.T) {
+	srv, res, shutdown := newTestServer(t, objectstore.TXT)
+	defer shutdown()
+	data := randBytes(700)
+	m, chunks := objectstore.Build(data)
+	if err := srv.Publish(m, chunks, objectstore.TXT); err != nil {
+		t.Fatal(err)
+	}
+	res = res.WithCache(NewCache(0))
+	for i := range 3 { // from the server, then two hits
+		got, err := res.FetchByID(m.ID(), objectstore.TXT)
+		if err != nil || !bytes.Equal(got, data) {
+			t.Fatalf("fetch %d returned changed bytes (err %v)", i, err)
+		}
+		clear(got)
 	}
 }

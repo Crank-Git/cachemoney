@@ -1,6 +1,7 @@
 package dnszone
 
 import (
+	"bytes"
 	"container/list"
 	"sync"
 	"time"
@@ -53,8 +54,8 @@ func NewCache(max int) *Cache {
 	}
 }
 
-// Get returns the cached manifest and object for id and whether an unexpired
-// entry existed. A hit refreshes the entry's recency for LRU ordering.
+// Get returns the cached manifest and a copy of the object for id and whether
+// an unexpired entry existed. A hit refreshes the entry's recency for LRU ordering.
 func (c *Cache) Get(id objectstore.ObjectID) (*objectstore.Manifest, []byte, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -68,16 +69,18 @@ func (c *Cache) Get(id objectstore.ObjectID) (*objectstore.Manifest, []byte, boo
 		return nil, nil, false
 	}
 	c.oldest.MoveToFront(el)
-	return e.manifest, e.obj, true
+	return e.manifest, bytes.Clone(e.obj), true
 }
 
-// Put stores manifest and its reassembled object for id for the given lifetime.
+// Put stores manifest and a copy of its reassembled object for the given
+// lifetime.
 // A ttl <= 0 is a no-op, matching DNS semantics where a zero TTL means "do not
 // cache". Storing past capacity evicts the least-recently-used entry.
 func (c *Cache) Put(manifest *objectstore.Manifest, obj []byte, ttl time.Duration) {
 	if ttl <= 0 {
 		return
 	}
+	obj = bytes.Clone(obj)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 

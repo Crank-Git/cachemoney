@@ -75,7 +75,7 @@ type Resolver struct {
 // zone. timeout overrides the default 5s if > 0. A query is tried three times,
 // waiting for a quarter, a half, and all of timeout.
 func NewResolver(server string, zone Zone, timeout time.Duration) *Resolver {
-	if timeout == 0 {
+	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
 	r := &Resolver{
@@ -154,7 +154,8 @@ func (r *Resolver) WithCache(c *Cache) *Resolver {
 
 // WithNet selects the transport network for queries: "udp" (default), "tcp",
 // "tcp-tls" for DNS over TLS (see WithDoT), or "https" for DNS over HTTPS (see
-// WithDoH). The resolver is returned for chaining and is otherwise unchanged.
+// WithDoH). With any other value every query fails. The resolver is returned
+// for chaining and is otherwise unchanged.
 func (r *Resolver) WithNet(net string) *Resolver {
 	c := *r
 	c.net = net
@@ -176,13 +177,14 @@ func (r *Resolver) WithDoH(url string) *Resolver {
 }
 
 // WithDoT configures the resolver to answer queries over DNS over TLS from
-// host (for example "1.1.1.1" or "dns.google"), which speaks TLS on port 853.
+// host (for example "1.1.1.1" or "dns.google"), on port 853 unless host names
+// another ("dns.google:8853").
 // The host's certificate is verified against the host's root pool. The resolver
 // is returned for chaining and is otherwise unchanged.
 func (r *Resolver) WithDoT(host string) *Resolver {
 	c := *r
 	c.net = "tcp-tls"
-	c.server = host
+	c.server = dotAddress(host)
 	c.tlsConfig = nil
 	c.client = c.newClient()
 	return &c
@@ -194,10 +196,18 @@ func (r *Resolver) WithDoT(host string) *Resolver {
 func (r *Resolver) WithDoTConfig(host string, rootCAs *x509.CertPool) *Resolver {
 	c := *r
 	c.net = "tcp-tls"
-	c.server = host
+	c.server = dotAddress(host)
 	c.tlsConfig = &tls.Config{RootCAs: rootCAs}
 	c.client = c.newClient()
 	return &c
+}
+
+// dotAddress adds the DNS over TLS port to a host that has none.
+func dotAddress(host string) string {
+	if _, _, err := net.SplitHostPort(host); err == nil {
+		return host
+	}
+	return net.JoinHostPort(strings.Trim(host, "[]"), "853")
 }
 
 // WithFallbackTransport configures the resolver to fall back to tr when a query
@@ -388,6 +398,11 @@ func (r *Resolver) walk(ctx context.Context, m *objectstore.Manifest, tr objects
 // waits twice as long as the one before. The last one uses TCP, which resends
 // what the network drops.
 func (r *Resolver) query(ctx context.Context, m *dns.Msg) (*dns.Msg, error) {
+	switch r.net {
+	case "udp", "tcp", "tcp-tls", "https":
+	default:
+		return nil, fmt.Errorf("dnszone: unknown network %q (want udp, tcp, tcp-tls, or https)", r.net)
+	}
 	select {
 	case r.slots <- struct{}{}:
 		defer func() { <-r.slots }()
@@ -437,12 +452,14 @@ func (r *Resolver) exchange(ctx context.Context, m *dns.Msg) (*dns.Msg, error) {
 		// A UDP answer larger than our buffer yields dns.ErrBuf from the
 		// partial unpack before the truncation bit can be inspected. Fall
 		// back to TCP for the full answer, as RFC 1035 intends.
-		if errors.Is(err, dns.ErrBuf) {
+		if errors.Is(err, dns.ErrBuf) && r.net == "udp" {
 			return r.exchangeTCP(ctx, m)
 		}
 		return nil, err
 	}
-	if resp.Truncated {
+	// Only a UDP answer has a size limit that TCP lifts, and a query sent over
+	// TLS must never be repeated in cleartext.
+	if resp.Truncated && r.net == "udp" {
 		return r.exchangeTCP(ctx, m)
 	}
 	return resp, nil
@@ -470,9 +487,12 @@ func (r *Resolver) exchangeDoH(ctx context.Context, m *dns.Msg) (*dns.Msg, error
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("dnszone: doh endpoint returned %s", resp.Status)
 	}
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, dns.MaxMsgSize+1))
 	if err != nil {
 		return nil, fmt.Errorf("dnszone: read doh response: %w", err)
+	}
+	if len(body) > dns.MaxMsgSize {
+		return nil, fmt.Errorf("dnszone: doh response is larger than a DNS message (%d bytes)", dns.MaxMsgSize)
 	}
 	var out dns.Msg
 	if err := out.Unpack(body); err != nil {
@@ -568,6 +588,9 @@ func (r *Resolver) fetchOnce(ctx context.Context, name string, tr objectstore.Tr
 	resp, err := r.query(ctx, m)
 	if err != nil {
 		return nil, 0, err
+	}
+	if resp.Truncated {
+		return nil, 0, fmt.Errorf("dnszone: truncated answer for %s", name)
 	}
 	if resp.Rcode == dns.RcodeNameError {
 		return nil, 0, errNotFound
