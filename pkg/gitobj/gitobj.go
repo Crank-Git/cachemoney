@@ -275,10 +275,9 @@ func WalkConcurrent(fetch func(sha string) ([]byte, error), commitSHA string, wo
 // Annotated tags are followed to the object they point at.
 //
 // When have is non-nil it is asked about each object before it is fetched;
-// an object it reports present is skipped along with everything below it, on
-// git's guarantee that a repository holding an object holds its closure. It
-// is called from one goroutine at a time. The result holds only the objects
-// fetched.
+// an object it reports present is skipped along with everything below it, so
+// it must only report objects whose whole closure is present. It is called
+// from one goroutine at a time. The result holds only the objects fetched.
 func WalkAll(fetch func(sha string) ([]byte, error), roots []string, workers int, have func(sha string) bool) (map[string]*Object, error) {
 	if workers < 1 {
 		workers = 1

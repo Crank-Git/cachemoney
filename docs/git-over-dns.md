@@ -30,9 +30,13 @@ Git launches the helper as `git-remote-dns <remote> dns://<repo-or-sha>`. It ans
 
 - `list`: the repository's ref list as published. For a SHA, that commit as
   `refs/heads/main` plus a HEAD symref to it.
-- `fetch`: every object reachable from the requested refs that the local repository
-  doesn't already have, written into git's object store with `git unpack-objects`. Git's
-  fetch path never consumes the pack the helper emits.
+- `fetch`: every object reachable from the requested refs but not from the local
+  repository's refs, written into git's object store with `git index-pack`. Git's fetch
+  path never consumes the pack the helper emits.
+
+With `fetch.fsckObjects` or `transfer.fsckObjects` set, the helper checks objects as git
+does for other transports (`index-pack --strict`). It does not read the `fetch.fsck.*`
+settings that relax single checks.
 
 Configuration comes from the environment git passes to helpers:
 
