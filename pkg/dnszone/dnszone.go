@@ -136,12 +136,10 @@ func (s *Server) ZoneName() string { return string(s.zone) }
 
 // Port returns the actual listening port (useful when started on :0).
 func (s *Server) Port() int {
-	if s.srv != nil && s.srv.PacketConn != nil {
-		if ua, ok := s.srv.PacketConn.LocalAddr().(*net.UDPAddr); ok {
-			return ua.Port
-		}
+	if s.srv == nil {
+		return 0
 	}
-	return 0
+	return s.srv.PacketConn.LocalAddr().(*net.UDPAddr).Port
 }
 
 // Publish frames an already-built object into the zone. The manifest is
@@ -362,13 +360,13 @@ func (s *Server) storeTTL(fqdn string, payload []byte, tr objectstore.Transport,
 	defer s.mu.Unlock()
 	switch tr {
 	case objectstore.TXT:
-		pieces := objectstore.EncodeTXT(objectstore.Frame{Payload: payload})
+		pieces := objectstore.EncodeTXT(payload)
 		s.setRecords(nameKey(fqdn), []dns.RR{&dns.TXT{
 			Hdr: dns.RR_Header{Name: fqdn, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: ttl},
 			Txt: pieces,
 		}})
 	case objectstore.AAAA:
-		addrs := objectstore.EncodeAAAA(objectstore.Frame{Payload: payload})
+		addrs := objectstore.EncodeAAAA(payload)
 		rrs := make([]dns.RR, 0, len(addrs))
 		for _, a := range addrs {
 			rrs = append(rrs, &dns.AAAA{

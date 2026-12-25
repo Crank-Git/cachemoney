@@ -41,11 +41,7 @@ const (
 )
 
 // errNotFound is returned when a query gets NODATA (no records for the name).
-var errNotFound = &notFoundErr{}
-
-type notFoundErr struct{}
-
-func (*notFoundErr) Error() string { return "record not found" }
+var errNotFound = errors.New("record not found")
 
 // Resolver queries an authoritative server for one zone and walks the object
 // graph: it fetches a manifest, then every chunk, then reassembles and
@@ -100,11 +96,7 @@ func (r *Resolver) newClient() *dns.Client {
 	switch r.net {
 	case "tcp-tls":
 		c.Net = "tcp-tls"
-		if r.tlsConfig != nil {
-			c.TLSConfig = r.tlsConfig
-		} else {
-			c.TLSConfig = systemRootsTLS()
-		}
+		c.TLSConfig = r.tlsConfig // nil verifies against the host's root pool
 	case "tcp":
 		c.Net = "tcp"
 	default:
@@ -112,16 +104,6 @@ func (r *Resolver) newClient() *dns.Client {
 		c.UDPSize = ednsUDPSize
 	}
 	return c
-}
-
-// systemRootsTLS returns a *tls.Config that verifies a peer's certificate
-// against the host's trusted root certificate pool.
-func systemRootsTLS() *tls.Config {
-	roots, err := x509.SystemCertPool()
-	if err != nil || roots == nil {
-		roots = x509.NewCertPool()
-	}
-	return &tls.Config{RootCAs: roots}
 }
 
 // WithConcurrency sets the maximum number of queries in flight at once. The
@@ -172,7 +154,6 @@ func (r *Resolver) WithDoH(url string) *Resolver {
 	c := *r
 	c.net = "https"
 	c.dohURL = url
-	c.dohClient = &http.Client{Timeout: c.timeout}
 	return &c
 }
 
@@ -247,7 +228,7 @@ func (r *Resolver) Fetch(m *objectstore.Manifest, tr objectstore.Transport) ([]b
 	// chunk is fetched. The manifest is re-verified by its id on store, so a hit
 	// is always the correct bytes for m.ID().
 	if r.cache != nil {
-		if _, obj, ok := r.cache.Get(m.ID()); ok {
+		if obj, ok := r.cache.Get(m.ID()); ok {
 			return obj, nil
 		}
 	}
@@ -260,7 +241,7 @@ func (r *Resolver) Fetch(m *objectstore.Manifest, tr objectstore.Transport) ([]b
 	if err != nil {
 		return nil, err
 	}
-	r.store(check, obj, ttl)
+	r.store(m.ID(), obj, ttl)
 	return obj, nil
 }
 
@@ -272,7 +253,7 @@ func (r *Resolver) FetchByID(id objectstore.ObjectID, tr objectstore.Transport) 
 	// typed or copied in either case.
 	id = objectstore.ObjectID(strings.ToUpper(string(id)))
 	if r.cache != nil {
-		if _, obj, ok := r.cache.Get(id); ok {
+		if obj, ok := r.cache.Get(id); ok {
 			return obj, nil
 		}
 	}
@@ -285,7 +266,7 @@ func (r *Resolver) FetchByID(id objectstore.ObjectID, tr objectstore.Transport) 
 	if err != nil {
 		return nil, err
 	}
-	r.store(check, obj, ttl)
+	r.store(id, obj, ttl)
 	return obj, nil
 }
 
@@ -541,11 +522,11 @@ func (r *Resolver) FetchRawContext(ctx context.Context, id string, tr objectstor
 // lifetime given by ttl (seconds). A zero ttl -- a record that says "do not
 // cache" -- is left uncacheable. The manifest id is the cache key: every fetch
 // of that id reassembles the same bytes.
-func (r *Resolver) store(manifest *objectstore.Manifest, obj []byte, ttl uint32) {
+func (r *Resolver) store(id objectstore.ObjectID, obj []byte, ttl uint32) {
 	if r.cache == nil {
 		return
 	}
-	r.cache.Put(manifest, obj, time.Duration(ttl)*time.Second)
+	r.cache.Put(id, obj, time.Duration(ttl)*time.Second)
 }
 
 // fetch performs one DNS query and decodes the answer. It also returns the

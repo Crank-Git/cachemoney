@@ -13,19 +13,18 @@ import (
 // least-recently-used eviction begins.
 const defaultCacheMax = 10000
 
-// cacheEntry is one cached object: its manifest and reassembled bytes, plus the
-// instant they expire.
+// cacheEntry is one cached object: its reassembled bytes, plus the instant they
+// expire.
 type cacheEntry struct {
 	id        objectstore.ObjectID
-	manifest  *objectstore.Manifest
 	obj       []byte
 	expiresAt time.Time
 }
 
 // Cache is a bounded, thread-safe, least-recently-used cache of resolved
-// objects. Each entry holds the manifest and the reassembled, verified bytes,
-// keyed by object id. Entries expire after a TTL; once the cache holds more
-// than max live entries the least-recently-used one is evicted.
+// objects. Each entry holds the reassembled, verified bytes, keyed by object id.
+// Entries expire after a TTL; once the cache holds more than max live entries
+// the least-recently-used one is evicted.
 //
 // Content addressing makes the cache sound: identical bytes have one id, so a
 // hit always returns the correct bytes for that id. The resolver only stores an
@@ -54,29 +53,28 @@ func NewCache(max int) *Cache {
 	}
 }
 
-// Get returns the cached manifest and a copy of the object for id and whether
-// an unexpired entry existed. A hit refreshes the entry's recency for LRU ordering.
-func (c *Cache) Get(id objectstore.ObjectID) (*objectstore.Manifest, []byte, bool) {
+// Get returns a copy of the cached object for id and whether an unexpired entry
+// existed. A hit refreshes the entry's recency for LRU ordering.
+func (c *Cache) Get(id objectstore.ObjectID) ([]byte, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	el, ok := c.entries[id]
 	if !ok {
-		return nil, nil, false
+		return nil, false
 	}
 	e := el.Value.(*cacheEntry)
 	if c.now().After(e.expiresAt) {
 		c.remove(el)
-		return nil, nil, false
+		return nil, false
 	}
 	c.oldest.MoveToFront(el)
-	return e.manifest, bytes.Clone(e.obj), true
+	return bytes.Clone(e.obj), true
 }
 
-// Put stores manifest and a copy of its reassembled object for the given
-// lifetime.
+// Put stores a copy of the reassembled object id for the given lifetime.
 // A ttl <= 0 is a no-op, matching DNS semantics where a zero TTL means "do not
 // cache". Storing past capacity evicts the least-recently-used entry.
-func (c *Cache) Put(manifest *objectstore.Manifest, obj []byte, ttl time.Duration) {
+func (c *Cache) Put(id objectstore.ObjectID, obj []byte, ttl time.Duration) {
 	if ttl <= 0 {
 		return
 	}
@@ -84,19 +82,16 @@ func (c *Cache) Put(manifest *objectstore.Manifest, obj []byte, ttl time.Duratio
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if el, ok := c.entries[manifest.ID()]; ok {
+	if el, ok := c.entries[id]; ok {
 		e := el.Value.(*cacheEntry)
-		e.manifest = manifest
 		e.obj = obj
 		e.expiresAt = c.now().Add(ttl)
 		c.oldest.MoveToFront(el)
 		return
 	}
 
-	id := manifest.ID()
 	el := c.oldest.PushFront(&cacheEntry{
 		id:        id,
-		manifest:  manifest,
 		obj:       obj,
 		expiresAt: c.now().Add(ttl),
 	})

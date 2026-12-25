@@ -69,7 +69,7 @@ func TestAnswerNamesAreCompressed(t *testing.T) {
 		t.Fatal(err)
 	}
 	name := srv.chunkName(m.ChunkIDs[0])
-	records := len(objectstore.EncodeAAAA(objectstore.Frame{Payload: chunks[0]}))
+	records := len(objectstore.EncodeAAAA(chunks[0]))
 	addr := "127.0.0.1:" + strconv.Itoa(srv.Port())
 
 	for _, tc := range []struct {

@@ -182,8 +182,7 @@ func TestResolverDoT(t *testing.T) {
 
 // TestResolverOptionSetters verifies the transport option setters configure the
 // resolver's network, server, and underlying client as documented, exercising
-// the newClient branches (plain TCP and the system-root DoT path) and
-// systemRootsTLS.
+// the newClient branches.
 func TestResolverOptionSetters(t *testing.T) {
 	base := NewResolver("", Zone("example.com"), 5*time.Second)
 

@@ -126,7 +126,7 @@ func newHelper(rawURL string) (*helper, error) {
 	switch strings.ToLower(cfg.transport) {
 	case "", "txt":
 		transport = objectstore.TXT
-	case "aaaa", "aa":
+	case "aaaa":
 		transport = objectstore.AAAA
 	default:
 		return nil, fmt.Errorf("invalid transport %q (want txt or aaaa)", cfg.transport)
@@ -144,7 +144,7 @@ func newHelper(rawURL string) (*helper, error) {
 	}
 
 	r := dnszone.NewResolver(cfg.server, dnszone.Zone(cfg.zone), mustDuration(cfg.timeout))
-	r = r.WithObjectSuffix("g").WithConcurrency(0)
+	r = r.WithObjectSuffix("g")
 
 	return &helper{
 		id:        id,
@@ -288,8 +288,8 @@ func (h *helper) dispatch(line string, sc *bufio.Reader) error {
 		}
 	case "fetch":
 		shas := []string{}
-		if f := strings.Fields(line); len(f) >= 2 && f[0] == "fetch" {
-			shas = append(shas, f[1])
+		if len(fields) >= 2 {
+			shas = append(shas, fields[1])
 		}
 		shas = append(shas, h.readFetchBatch(sc)...)
 		trace(">> fetch shas:", shas)
@@ -315,9 +315,6 @@ func (h *helper) readFetchBatch(sc *bufio.Reader) []string {
 		fields := strings.Fields(line)
 		if len(fields) >= 2 && fields[0] == "fetch" {
 			shas = append(shas, fields[1])
-		}
-		if err == io.EOF {
-			break
 		}
 	}
 	return shas
@@ -477,10 +474,6 @@ func (h *helper) buildPack(objects map[string]*gitobj.Object) ([]byte, error) {
 		return nil, fmt.Errorf("git init: %w", err)
 	}
 	storeDir := filepath.Join(tmp, ".git", "objects")
-	if err := os.MkdirAll(storeDir, 0o755); err != nil {
-		return nil, err
-	}
-	_ = os.MkdirAll(filepath.Join(tmp, ".git", "objects", "pack"), 0o755)
 	for sha, o := range objects {
 		dir := filepath.Join(storeDir, sha[:2])
 		if err := os.MkdirAll(dir, 0o755); err != nil {
