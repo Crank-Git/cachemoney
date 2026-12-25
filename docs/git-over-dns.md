@@ -12,7 +12,7 @@ is one lowercase DNS label.
 
 | Flag | Default | Purpose |
 | --- | --- | --- |
-| `-repo` | `.` | Path to the git repository to serve |
+| `-repo` | `.` | Root of the git repository to serve (a working tree or a bare repository) |
 | `-name` | the repository directory name | Repository name clients clone by |
 | `-zone` | `example.com` | Zone apex to serve |
 | `-addr` | `127.0.0.1:5300` | Listen address |
