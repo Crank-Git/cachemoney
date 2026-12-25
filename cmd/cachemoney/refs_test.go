@@ -41,7 +41,7 @@ func TestReadRefs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := git(t, src, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags")
+	want := git(t, src, "show-ref", "--heads", "--tags", "--dereference")
 	got := strings.TrimSpace(strings.TrimPrefix(string(refs.Marshal()), "@refs/heads/main HEAD\n"))
 	if got != want {
 		t.Fatalf("refs\n%s\nwant\n%s", got, want)
