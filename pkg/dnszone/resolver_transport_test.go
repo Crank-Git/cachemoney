@@ -386,29 +386,32 @@ func TestUnknownNetworkFails(t *testing.T) {
 	}
 }
 
-// TestDoHResponseSizeLimited serves an endless body of zeros, which costs its
-// sender little once compressed. Only what one DNS message can hold may be
-// read.
+// TestDoHResponseSizeLimited serves 64 MiB of zeros, 64 KiB once compressed.
+// Only what one DNS message can hold may be read, and asking again is no use.
 func TestDoHResponseSizeLimited(t *testing.T) {
-	doh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Encoding", "gzip")
-		z := gzip.NewWriter(w)
-		defer z.Close()
-		for block := make([]byte, 1<<20); ; {
-			if _, err := z.Write(block); err != nil || r.Context().Err() != nil {
-				return
-			}
+	var body bytes.Buffer
+	z := gzip.NewWriter(&body)
+	for range 64 {
+		if _, err := z.Write(make([]byte, 1<<20)); err != nil {
+			t.Fatal(err)
 		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int32
+	doh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Encoding", "gzip")
+		_, _ = w.Write(body.Bytes())
 	}))
 	defer doh.Close()
-	res := NewResolver("", Zone("example.com"), 2*time.Second).WithDoH(doh.URL)
-	start := time.Now()
-	_, err := res.FetchRaw("x", objectstore.TXT)
+	_, err := NewResolver("", Zone("example.com"), 0).WithDoH(doh.URL).FetchRaw("x", objectstore.TXT)
 	if err == nil || !strings.Contains(err.Error(), "larger than") {
 		t.Fatalf("err = %v, want the response refused for its size", err)
 	}
-	if d := time.Since(start); d > time.Second {
-		t.Fatalf("took %v: read until the timeout", d)
+	if n := requests.Load(); n != 1 {
+		t.Fatalf("%d requests, want 1", n)
 	}
 }
 
