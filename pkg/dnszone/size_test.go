@@ -251,7 +251,7 @@ func TestLargeManifestIsIndirect(t *testing.T) {
 		if err := srv.Publish(m, chunks, objectstore.TXT); err != nil {
 			t.Fatal(err)
 		}
-		raw, _, err := res.fetch(srv.manifestName(m.ID()), objectstore.TXT)
+		raw, _, err := res.fetch(t.Context(), srv.manifestName(m.ID()), objectstore.TXT)
 		if err != nil {
 			t.Fatal(err)
 		}
