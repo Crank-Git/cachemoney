@@ -65,7 +65,7 @@ func buildGraph(t *testing.T) (objects map[string][]byte, commitSHA, treeSHA, bl
 // it with a git-scheme resolver pointed at it.
 func gitServer(t *testing.T) (*dnszone.Server, *dnszone.Resolver) {
 	t.Helper()
-	srv := dnszone.NewServer("example.com", 0)
+	srv := dnszone.NewServer("example.com")
 	if err := srv.Start("127.0.0.1:0"); err != nil {
 		t.Fatalf("start server: %v", err)
 	}
@@ -217,7 +217,7 @@ func TestPublishFetchWithGitlink(t *testing.T) {
 			commitSHA := gitobj.ObjectSHA(gitobj.Commit, commit)
 			objects[commitSHA] = rawBytes(gitobj.Commit, commit)
 
-			srv := dnszone.NewServer(dnszone.Zone("example.com"), 0)
+			srv := dnszone.NewServer(dnszone.Zone("example.com"))
 			if err := srv.Start("127.0.0.1:0"); err != nil {
 				t.Fatal(err)
 			}
@@ -263,7 +263,7 @@ func TestPublishFetchLargeBlob(t *testing.T) {
 			commitSHA := gitobj.ObjectSHA(gitobj.Commit, commit)
 			objects[commitSHA] = rawBytes(gitobj.Commit, commit)
 
-			srv := dnszone.NewServer(dnszone.Zone("example.com"), 0)
+			srv := dnszone.NewServer(dnszone.Zone("example.com"))
 			if err := srv.Start("127.0.0.1:0"); err != nil {
 				t.Fatal(err)
 			}
@@ -348,7 +348,7 @@ func TestFetchOverlapsObjectQueries(t *testing.T) {
 		}
 		parent = put(gitobj.Commit, []byte(c+fmt.Sprintf("author A <a@x> %d +0000\ncommitter A <a@x> %d +0000\n\nc%d\n", i, i, i)))
 	}
-	srv := dnszone.NewServer(dnszone.Zone("example.com"), 0)
+	srv := dnszone.NewServer(dnszone.Zone("example.com"))
 	if err := srv.Start("127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}
@@ -397,7 +397,7 @@ func TestPublishAllFetchAllWithTagsAndHave(t *testing.T) {
 			dev := commit("dev\n", "dev", main)
 			tag := put(gitobj.Tag, "object "+main+"\ntype commit\ntag v1\ntagger A <a@x> 0 +0000\n\nv1\n")
 
-			srv := dnszone.NewServer(dnszone.Zone("example.com"), 0)
+			srv := dnszone.NewServer(dnszone.Zone("example.com"))
 			if err := srv.Start("127.0.0.1:0"); err != nil {
 				t.Fatal(err)
 			}
@@ -464,7 +464,7 @@ func TestFetchAllSharesQueryLimit(t *testing.T) {
 	}
 	tree := put(gitobj.Tree, gitobj.MarshalTree(entries))
 	commit := put(gitobj.Commit, []byte("tree "+tree+"\nauthor A <a@x> 0 +0000\ncommitter A <a@x> 0 +0000\n\nc\n"))
-	srv := dnszone.NewServer(dnszone.Zone("example.com"), 0)
+	srv := dnszone.NewServer(dnszone.Zone("example.com"))
 	if err := srv.Start("127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}
@@ -498,7 +498,7 @@ func TestFetchAllStopsAfterError(t *testing.T) {
 		objects[sha] = rawBytes(kind, content)
 		return sha
 	}
-	srv := dnszone.NewServer(dnszone.Zone("example.com"), 0)
+	srv := dnszone.NewServer(dnszone.Zone("example.com"))
 	if err := srv.Start("127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}

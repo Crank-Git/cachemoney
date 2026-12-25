@@ -18,7 +18,7 @@ import (
 // returns a resolver pointed at it. The caller must call shutdown.
 func newTestServer(t *testing.T, tr objectstore.Transport) (*Server, *Resolver, func()) {
 	t.Helper()
-	srv := NewServer(Zone("example.com"), DefaultTTL)
+	srv := NewServer(Zone("example.com"))
 	if err := srv.Start("127.0.0.1:0"); err != nil {
 		t.Fatalf("start server: %v", err)
 	}
@@ -69,7 +69,7 @@ func TestEndToEndRoundTrip(t *testing.T) {
 // re-issues over TCP.
 func TestEndToEndTruncateAAAA(t *testing.T) {
 	zone := Zone(strings.Repeat(strings.Repeat("z", 60)+".", 3) + "example.com")
-	srv := NewServer(zone, 0)
+	srv := NewServer(zone)
 	if err := srv.Start("127.0.0.1:0"); err != nil {
 		t.Fatal(err)
 	}
@@ -297,18 +297,9 @@ func TestGitSchemeRawRoundTrip(t *testing.T) {
 	}
 }
 
-// TestNewServerDefaultsTTL confirms a zero TTL is defaulted rather than served
-// as zero, which would make records expire immediately.
-func TestNewServerDefaultsTTL(t *testing.T) {
-	srv := NewServer(Zone("example.com"), 0)
-	if srv.ZoneName() != "example.com" {
-		t.Fatalf("ZoneName = %q, want example.com", srv.ZoneName())
-	}
-}
-
 // TestZoneName confirms the server reports the zone it was created for.
 func TestZoneName(t *testing.T) {
-	srv := NewServer(Zone("example.com"), DefaultTTL)
+	srv := NewServer(Zone("example.com"))
 	if got := srv.ZoneName(); got != "example.com" {
 		t.Fatalf("ZoneName = %q, want %q", got, "example.com")
 	}
@@ -391,7 +382,7 @@ func TestLoadStore(t *testing.T) {
 // TestLoadStoreMissing ensures a non-existent store directory fails loudly
 // rather than serving an empty zone.
 func TestLoadStoreMissing(t *testing.T) {
-	srv := NewServer(Zone("example.com"), DefaultTTL)
+	srv := NewServer(Zone("example.com"))
 	if err := srv.LoadStore(filepath.Join(t.TempDir(), "does-not-exist"), objectstore.TXT); err == nil {
 		t.Fatal("LoadStore on missing dir accepted, want error")
 	}
@@ -401,7 +392,7 @@ func TestLoadStoreMissing(t *testing.T) {
 // match the manifest's ChunkLens is rejected, so a corrupted store file fails
 // loudly at load time rather than serving a wrong-length chunk.
 func TestLoadStoreRejectsSizeMismatch(t *testing.T) {
-	srv := NewServer(Zone("example.com"), DefaultTTL)
+	srv := NewServer(Zone("example.com"))
 	dir := t.TempDir()
 	mDir := filepath.Join(dir, "manifests")
 	cDir := filepath.Join(dir, "chunks")
@@ -436,7 +427,7 @@ func TestLoadStoreRejectsSizeMismatch(t *testing.T) {
 // TestLoadStoreRejectsBadManifest ensures a manifest file that is not valid
 // JSON is rejected at load time.
 func TestLoadStoreRejectsBadManifest(t *testing.T) {
-	srv := NewServer(Zone("example.com"), DefaultTTL)
+	srv := NewServer(Zone("example.com"))
 	dir := t.TempDir()
 	mDir := filepath.Join(dir, "manifests")
 	if err := os.MkdirAll(mDir, 0o750); err != nil {
@@ -453,7 +444,7 @@ func TestLoadStoreRejectsBadManifest(t *testing.T) {
 // TestLoadStoreRejectsUnreadableManifest ensures LoadStore fails when a manifest
 // file exists but cannot be read, rather than silently skipping it.
 func TestLoadStoreRejectsUnreadableManifest(t *testing.T) {
-	srv := NewServer(Zone("example.com"), DefaultTTL)
+	srv := NewServer(Zone("example.com"))
 	dir := t.TempDir()
 	mDir := filepath.Join(dir, "manifests")
 	if err := os.MkdirAll(mDir, 0o750); err != nil {
@@ -491,7 +482,7 @@ func TestLoadStoreMissingChunk(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(mDir, string(m.ID())+".json"), mb, 0o640); err != nil {
 		t.Fatalf("write manifest: %v", err)
 	}
-	srv := NewServer(Zone("example.com"), DefaultTTL)
+	srv := NewServer(Zone("example.com"))
 	if err := srv.LoadStore(dir, objectstore.TXT); err == nil {
 		t.Fatal("LoadStore succeeded with a missing chunk, want error")
 	}
@@ -500,7 +491,7 @@ func TestLoadStoreMissingChunk(t *testing.T) {
 // TestCorruptUnknown ensures Corrupt on an id with no stored record fails
 // loudly rather than silently succeeding.
 func TestCorruptUnknown(t *testing.T) {
-	srv := NewServer(Zone("example.com"), DefaultTTL)
+	srv := NewServer(Zone("example.com"))
 	if err := srv.Corrupt(objectstore.ObjectID("notastoredid")); err == nil {
 		t.Fatal("Corrupt on unknown id accepted, want error")
 	}
@@ -530,7 +521,7 @@ func TestCorruptAAAA(t *testing.T) {
 // TestPortReturnsZeroUnstarted ensures Port reports 0 when the server has not
 // been started yet, so a caller can tell an unbound server from one on port 0.
 func TestPortReturnsZeroUnstarted(t *testing.T) {
-	srv := NewServer(Zone("example.com"), DefaultTTL)
+	srv := NewServer(Zone("example.com"))
 	if p := srv.Port(); p != 0 {
 		t.Fatalf("Port = %d on unstarted server, want 0", p)
 	}
@@ -539,7 +530,7 @@ func TestPortReturnsZeroUnstarted(t *testing.T) {
 // TestStartBadAddr ensures Start fails when it cannot discover a free port, so
 // a caller learns the server never bound rather than blocking forever.
 func TestStartBadAddr(t *testing.T) {
-	srv := NewServer(Zone("example.com"), DefaultTTL)
+	srv := NewServer(Zone("example.com"))
 	if err := srv.Start("127.0.0.1:notaport"); err == nil {
 		t.Fatal("Start succeeded with an unparseable port, want error")
 	}
@@ -548,7 +539,7 @@ func TestStartBadAddr(t *testing.T) {
 // TestLoadStoreSkipsNonJSON ensures LoadStore ignores entries that are not
 // manifest files (subdirectories and non-.json files) rather than erroring.
 func TestLoadStoreSkipsNonJSON(t *testing.T) {
-	srv := NewServer(Zone("example.com"), DefaultTTL)
+	srv := NewServer(Zone("example.com"))
 	dir := t.TempDir()
 	mDir := filepath.Join(dir, "manifests")
 	cDir := filepath.Join(dir, "chunks")
@@ -573,7 +564,7 @@ func TestLoadStoreSkipsNonJSON(t *testing.T) {
 // TestCorruptAtNonTXT ensures corruptRecord rejects a non-TXT record (e.g. an
 // AAAA record) rather than flipping a byte in a wrong record type.
 func TestCorruptAtNonTXT(t *testing.T) {
-	srv := NewServer(Zone("example.com"), DefaultTTL)
+	srv := NewServer(Zone("example.com"))
 	// Publish a payload as an AAAA record so the stored record is not TXT.
 	fqdn := "aaaa.example.com."
 	payload := []byte("aaaa-record-content")
@@ -588,10 +579,10 @@ func TestCorruptAtNonTXT(t *testing.T) {
 // TestCorruptRecordEmptyTxt ensures corruptRecord rejects a TXT record with no
 // character-strings.
 func TestCorruptRecordEmptyTxt(t *testing.T) {
-	srv := NewServer(Zone("example.com"), DefaultTTL)
+	srv := NewServer(Zone("example.com"))
 	fqdn := "emptytxt.example.com."
 	srv.records[nameKey(fqdn)] = []dns.RR{&dns.TXT{
-		Hdr: dns.RR_Header{Name: fqdn, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: srv.ttl},
+		Hdr: dns.RR_Header{Name: fqdn, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: DefaultTTL},
 		Txt: []string{},
 	}}
 	if err := srv.corruptRecord(fqdn); err == nil {
@@ -602,10 +593,10 @@ func TestCorruptRecordEmptyTxt(t *testing.T) {
 // TestCorruptRecordNoColon ensures corruptRecord rejects a TXT record whose
 // first character-string has no ":" data separator.
 func TestCorruptRecordNoColon(t *testing.T) {
-	srv := NewServer(Zone("example.com"), DefaultTTL)
+	srv := NewServer(Zone("example.com"))
 	fqdn := "nocolon.example.com."
 	srv.records[nameKey(fqdn)] = []dns.RR{&dns.TXT{
-		Hdr: dns.RR_Header{Name: fqdn, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: srv.ttl},
+		Hdr: dns.RR_Header{Name: fqdn, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: DefaultTTL},
 		Txt: []string{"noseparator"},
 	}}
 	if err := srv.corruptRecord(fqdn); err == nil {
@@ -615,7 +606,7 @@ func TestCorruptRecordNoColon(t *testing.T) {
 
 // TestStoreUnknownTransport ensures store rejects an unknown transport value.
 func TestStoreUnknownTransport(t *testing.T) {
-	srv := NewServer(Zone("example.com"), DefaultTTL)
+	srv := NewServer(Zone("example.com"))
 	if err := srv.store("unknown.example.com.", []byte("data"), objectstore.Transport(99)); err == nil {
 		t.Fatal("store with unknown transport accepted, want error")
 	}

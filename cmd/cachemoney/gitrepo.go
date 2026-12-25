@@ -116,7 +116,7 @@ func startGitServer(args []string) (*gitServer, error) {
 	if !gitdns.ValidRepoName(cfg.name) {
 		return nil, fmt.Errorf("serve-git: %q is not a valid repository name (one lowercase DNS label: a-z, 0-9, inner hyphens; not a 40-hex SHA)", cfg.name)
 	}
-	g := &gitServer{cfg: cfg, gitDir: gitDir, srv: dnszone.NewServer(dnszone.Zone(cfg.zone), 0)}
+	g := &gitServer{cfg: cfg, gitDir: gitDir, srv: dnszone.NewServer(dnszone.Zone(cfg.zone))}
 	if err := cfg.ns.apply(g.srv); err != nil {
 		return nil, fmt.Errorf("serve-git: %w", err)
 	}

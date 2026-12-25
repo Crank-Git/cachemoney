@@ -118,7 +118,7 @@ func TestLoadStoreServesManifestUnderFileHash(t *testing.T) {
 		}
 	}
 
-	srv := NewServer(Zone("example.com"), 0)
+	srv := NewServer(Zone("example.com"))
 	if err := srv.LoadStore(dir, objectstore.TXT); err != nil {
 		t.Fatalf("LoadStore: %v", err)
 	}
@@ -192,7 +192,7 @@ func TestLoadStoreRejectsCorruptChunk(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	err = NewServer(Zone("example.com"), 0).LoadStore(dir, objectstore.TXT)
+	err = NewServer(Zone("example.com")).LoadStore(dir, objectstore.TXT)
 	if err == nil || !strings.Contains(err.Error(), "hash mismatch") || !strings.Contains(err.Error(), "x.json") {
 		t.Fatalf("err = %v, want a hash mismatch in x.json", err)
 	}

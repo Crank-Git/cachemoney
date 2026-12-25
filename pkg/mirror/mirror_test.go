@@ -45,7 +45,7 @@ func testIndex() (*pkgindex.Index, map[string][]byte) {
 // startServer returns a server and a mirror-scheme resolver pointed at it.
 func startServer(t *testing.T) (*dnszone.Server, *dnszone.Resolver, func()) {
 	t.Helper()
-	srv := dnszone.NewServer(dnszone.Zone("example.com"), 0)
+	srv := dnszone.NewServer(dnszone.Zone("example.com"))
 	if err := srv.Start("127.0.0.1:0"); err != nil {
 		t.Fatalf("start server: %v", err)
 	}

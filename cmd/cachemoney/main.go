@@ -190,7 +190,7 @@ func serve(args []string) error {
 		return err
 	}
 
-	srv := dnszone.NewServer(dnszone.Zone(*zone), 0)
+	srv := dnszone.NewServer(dnszone.Zone(*zone))
 	if err := ns.apply(srv); err != nil {
 		return fmt.Errorf("serve: %w", err)
 	}

@@ -48,7 +48,7 @@ func TestFailedPutLeavesStoreServable(t *testing.T) {
 	if err := run([]string{"put", "-store", store, in}); err == nil {
 		t.Fatal("put succeeded with a chunk it could not write")
 	}
-	if err := dnszone.NewServer("example.com", 0).LoadStore(store, objectstore.TXT); err != nil {
+	if err := dnszone.NewServer("example.com").LoadStore(store, objectstore.TXT); err != nil {
 		t.Fatalf("store does not load after a failed put: %v", err)
 	}
 

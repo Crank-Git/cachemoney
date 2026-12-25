@@ -131,7 +131,7 @@ func TestGetMissingObject(t *testing.T) {
 // port and returns it, ready to serve. The caller's test cleans it up.
 func startServingServer(t *testing.T, dir string, tr objectstore.Transport) *dnszone.Server {
 	t.Helper()
-	srv := dnszone.NewServer(dnszone.Zone("example.com"), 0)
+	srv := dnszone.NewServer(dnszone.Zone("example.com"))
 	if err := srv.LoadStore(dir, tr); err != nil {
 		t.Fatalf("load store: %v", err)
 	}

@@ -202,7 +202,7 @@ func TestFetchByIDAcceptsLowercaseID(t *testing.T) {
 // TestStoreAndForgetAreCaseInsensitive checks a name published in one case is
 // replaced and removed by the same name in another.
 func TestStoreAndForgetAreCaseInsensitive(t *testing.T) {
-	srv := NewServer(Zone("example.com"), 0)
+	srv := NewServer(Zone("example.com"))
 	if err := srv.store("ABC.g.Example.COM.", []byte("one"), objectstore.TXT); err != nil {
 		t.Fatal(err)
 	}
