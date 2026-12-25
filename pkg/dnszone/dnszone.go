@@ -243,10 +243,13 @@ func (s *Server) LoadStore(dir string, tr objectstore.Transport) error {
 		for i, cid := range m.ChunkIDs {
 			cb, err := os.ReadFile(filepath.Join(cDir, string(cid)))
 			if err != nil {
-				return fmt.Errorf("dnszone: read chunk %s: %w", cid, err)
+				return fmt.Errorf("dnszone: manifest %s: read chunk %s: %w", e.Name(), cid, err)
 			}
 			if int64(len(cb)) != m.ChunkLens[i] {
-				return fmt.Errorf("dnszone: chunk %s size mismatch (manifest %d, got %d)", cid, m.ChunkLens[i], len(cb))
+				return fmt.Errorf("dnszone: manifest %s: chunk %s size mismatch (manifest %d, got %d)", e.Name(), cid, m.ChunkLens[i], len(cb))
+			}
+			if got := objectstore.ChunkID(cb); got != cid {
+				return fmt.Errorf("dnszone: manifest %s: chunk %s hash mismatch (got %s)", e.Name(), cid, got)
 			}
 			if err := s.store(s.chunkName(cid), cb, tr); err != nil {
 				return fmt.Errorf("dnszone: store chunk %s: %w", cid, err)

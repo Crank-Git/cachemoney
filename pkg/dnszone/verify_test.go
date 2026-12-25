@@ -155,3 +155,35 @@ func jsonIndent(m *objectstore.Manifest) ([]byte, error) {
 	}
 	return out.Bytes(), nil
 }
+
+// TestLoadStoreRejectsCorruptChunk flips one bit of a stored chunk, keeping
+// its length. The error names the manifest, so the broken object can be found.
+func TestLoadStoreRejectsCorruptChunk(t *testing.T) {
+	dir := t.TempDir()
+	m, chunks := objectstore.Build(randBytes(1000))
+	mb, err := m.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range []string{"manifests", "chunks"} {
+		if err := os.Mkdir(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "manifests", "x.json"), mb, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range m.ChunkIDs {
+		c := bytes.Clone(chunks[i])
+		if i == 1 {
+			c[7] ^= 1
+		}
+		if err := os.WriteFile(filepath.Join(dir, "chunks", string(id)), c, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err = NewServer(Zone("example.com"), 0).LoadStore(dir, objectstore.TXT)
+	if err == nil || !strings.Contains(err.Error(), "hash mismatch") || !strings.Contains(err.Error(), "x.json") {
+		t.Fatalf("err = %v, want a hash mismatch in x.json", err)
+	}
+}

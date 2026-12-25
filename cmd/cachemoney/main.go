@@ -92,13 +92,14 @@ func put(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(mDir, string(m.ID())+".json"), mj, 0o644); err != nil {
-		return err
-	}
+	// The manifest goes last: once it is there, every chunk it names is too.
 	for i, id := range m.ChunkIDs {
-		if err := os.WriteFile(filepath.Join(cDir, string(id)), chunks[i], 0o644); err != nil {
+		if err := replaceFile(filepath.Join(cDir, string(id)), chunks[i]); err != nil {
 			return err
 		}
+	}
+	if err := replaceFile(filepath.Join(mDir, string(m.ID())+".json"), mj); err != nil {
+		return err
 	}
 
 	fmt.Printf("object  %s\n", m.ID())
@@ -109,6 +110,20 @@ func put(args []string) error {
 		return os.WriteFile(*out, []byte(m.ID()), 0o644)
 	}
 	return nil
+}
+
+// replaceFile writes data under a temporary name and renames it to path, so
+// path never holds part of it, even if put is interrupted.
+func replaceFile(path string, data []byte) error {
+	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
+	err := os.WriteFile(tmp, data, 0o644)
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		os.Remove(tmp)
+	}
+	return err
 }
 
 func get(args []string) error {
@@ -125,11 +140,13 @@ func get(args []string) error {
 	id := objectstore.ObjectID(fs.Arg(0))
 
 	mDir, cDir := storePaths(*store)
+	// Ids are base32, which is accepted in either case.
+	id = objectstore.ObjectID(strings.ToUpper(string(id)))
 	raw, err := os.ReadFile(filepath.Join(mDir, string(id)+".json"))
 	if err != nil {
 		return fmt.Errorf("manifest %s: %w", id, err)
 	}
-	m, err := objectstore.UnmarshalManifest(raw)
+	m, err := objectstore.VerifyManifest(id, raw)
 	if err != nil {
 		return err
 	}
