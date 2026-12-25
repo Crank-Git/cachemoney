@@ -33,7 +33,11 @@ jobs:
           go-version: '1.27'
 
       - name: Format (gofmt)
-        run: test -z "$(gofmt -l $(find . -name '*.go' -not -path './vendor/*'))" && echo "gofmt clean"
+        run: |
+          # On its own line, so the step fails if gofmt itself does.
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then echo "$unformatted"; exit 1; fi
+          echo "gofmt clean"
 
   vet:
     runs-on: ubuntu-latest

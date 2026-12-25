@@ -88,12 +88,11 @@ func ChunkID(data []byte) ObjectID { return ObjectID(ToLabel(HashBytes(data))) }
 // bytes) cannot convey a chunk's length on their own; the decoder pads the
 // final record and the manifest tells the client how much to keep.
 type Manifest struct {
-	Version    int            `json:"version"`
-	TotalSize  int64          `json:"totalSize"`
-	ChunkCount int            `json:"chunkCount"`
-	ChunkIDs   []ObjectID     `json:"chunkIDs"`
-	ChunkLens  []int64        `json:"chunkLens"`
-	Meta       map[string]any `json:"meta,omitempty"`
+	Version    int        `json:"version"`
+	TotalSize  int64      `json:"totalSize"`
+	ChunkCount int        `json:"chunkCount"`
+	ChunkIDs   []ObjectID `json:"chunkIDs"`
+	ChunkLens  []int64    `json:"chunkLens"`
 	// Indirect marks a manifest whose chunks reassemble to another manifest
 	// rather than to object data. It is only set on the manifests
 	// IndirectManifest creates; an object's own manifest never has it, so
@@ -168,13 +167,9 @@ func (m *Manifest) Validate() error {
 // Build splits data into chunks and returns a manifest plus the raw chunk
 // payloads in order.
 func Build(data []byte) (*Manifest, [][]byte) {
-	chunkSize := DefaultChunkSize
-	if chunkSize <= 0 {
-		chunkSize = DefaultChunkSize
-	}
-	chunks := make([][]byte, 0, len(data)/chunkSize+1)
-	for i := 0; i < len(data); i += chunkSize {
-		end := i + chunkSize
+	chunks := make([][]byte, 0, len(data)/DefaultChunkSize+1)
+	for i := 0; i < len(data); i += DefaultChunkSize {
+		end := i + DefaultChunkSize
 		if end > len(data) {
 			end = len(data)
 		}
@@ -219,28 +214,17 @@ func IndirectManifest(mb []byte) (record []byte, ids []ObjectID, chunks [][]byte
 	return mb, ids, chunks, nil
 }
 
-// Frame is one chunk's payload plus its position within the object.
-type Frame struct {
-	Index   int
-	Payload []byte
-}
-
-// EncodeTXT encodes a frame into DNS TXT character-strings. Each string is
+// EncodeTXT encodes a payload into DNS TXT character-strings. Each string is
 // "<seq>:<base64-piece>" so a resolver that reorders records can be
 // reassembled by sequence number.
-func EncodeTXT(f Frame) []string {
-	enc := base64.StdEncoding.EncodeToString(f.Payload)
+func EncodeTXT(payload []byte) []string {
+	enc := base64.StdEncoding.EncodeToString(payload)
 	out := make([]string, 0, len(enc)/TXTCharStrMax+1)
 	for i := 0; len(enc) > 0; i++ {
 		seq := strconv.Itoa(i)
 		// The "<seq>:" prefix counts toward the 255-byte limit, so cap the
-		// piece at whatever room remains for this sequence number. room stays
-		// positive for any realistic payload (a room of 0 would need a
-		// 254-digit sequence number).
+		// piece at whatever room remains for this sequence number.
 		room := TXTCharStrMax - len(seq) - 1
-		if room < 1 {
-			room = 1
-		}
 		piece := enc
 		if len(piece) > room {
 			piece = piece[:room]
@@ -259,7 +243,6 @@ func DecodeTXT(records []string) ([]byte, error) {
 	type item struct {
 		seq int
 		val string
-		has bool
 	}
 	items := make([]item, 0, len(records))
 	for _, r := range records {
@@ -284,7 +267,7 @@ func DecodeTXT(records []string) ([]byte, error) {
 	return base64.StdEncoding.DecodeString(enc.String())
 }
 
-// EncodeAAAA encodes a frame into AAAA addresses. The top byte of each 16-byte
+// EncodeAAAA encodes a payload into AAAA addresses. The top byte of each 16-byte
 // address is the sequence number; the low 15 bytes carry the payload. Records
 // may be returned in any order by a resolver; the sequence byte restores it.
 //
@@ -296,10 +279,10 @@ func DecodeTXT(records []string) ([]byte, error) {
 // legitimately ends in a null byte (a binary package file, an index ending in
 // its NUL terminator). The recorded length lets the decoder recover the exact
 // payload rather than guessing where the content ends.
-func EncodeAAAA(f Frame) [][]byte {
-	body := make([]byte, 4+len(f.Payload))
-	binary.BigEndian.PutUint32(body[:4], uint32(len(f.Payload)))
-	copy(body[4:], f.Payload)
+func EncodeAAAA(payload []byte) [][]byte {
+	body := make([]byte, 4+len(payload))
+	binary.BigEndian.PutUint32(body[:4], uint32(len(payload)))
+	copy(body[4:], payload)
 
 	out := make([][]byte, 0, (len(body)+AAAAPayloadPerRecord-1)/AAAAPayloadPerRecord)
 	for i := 0; i < len(body); i += AAAAPayloadPerRecord {
@@ -345,7 +328,7 @@ func DecodeAAAA(addrs [][]byte) ([]byte, error) {
 		return nil, fmt.Errorf("objectstore: aaaa payload too short for length prefix")
 	}
 	length := binary.BigEndian.Uint32(out[:4])
-	if int(length) > len(out)-4 {
+	if uint64(length) > uint64(len(out)-4) { // int(length) can be negative on 32-bit
 		return nil, fmt.Errorf("objectstore: aaaa payload length %d exceeds available %d", length, len(out)-4)
 	}
 	return out[4 : 4+int(length)], nil
@@ -378,9 +361,6 @@ func Reassemble(m *Manifest, chunks map[ObjectID][]byte) ([]byte, error) {
 			return nil, fmt.Errorf("objectstore: chunk %s hash mismatch (got %s)", id, got)
 		}
 		out = append(out, c...)
-	}
-	if int64(len(out)) != m.TotalSize {
-		return nil, fmt.Errorf("objectstore: size mismatch (manifest %d, got %d)", m.TotalSize, len(out))
 	}
 	return out, nil
 }

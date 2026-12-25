@@ -22,14 +22,20 @@ const refsLabel = "refs"
 // Ref is one named reference and the object it points at (a commit, or an
 // annotated tag object).
 type Ref struct {
-	Name string // "refs/heads/main", "refs/tags/v1", or "HEAD" when detached
-	SHA  string
+	Name   string // "refs/heads/main", "refs/tags/v1", or "HEAD" when detached
+	SHA    string
+	Peeled string // what an annotated tag finally points at; "" for other refs
 }
+
+// peeledSuffix marks the list line that gives a tag's Peeled object.
+const peeledSuffix = "^{}"
 
 // RefList is a repository's references as published at <repo>.refs.<zone>.
 // Its bytes are git's remote-helper `list` output: an optional
 // "@<target> HEAD" line naming the ref HEAD points at, then "<sha> <name>"
-// lines sorted by name, each newline-terminated.
+// lines sorted by name, each newline-terminated. An annotated tag's line is
+// followed by "<peeled> <name>^{}", which is how git tells that the tag
+// belongs to history it is fetching and should be fetched too.
 //
 // Unlike every other record, a ref list is not content-addressed: it is only
 // as trustworthy as the DNS path that delivered it. Everything it points at
@@ -49,6 +55,9 @@ func (l *RefList) Validate() error {
 		}
 		if !isSHA1(r.SHA) {
 			return fmt.Errorf("gitdns: ref %s has invalid SHA %q", r.Name, r.SHA)
+		}
+		if r.Peeled != "" && (!isSHA1(r.Peeled) || !strings.HasPrefix(r.Name, "refs/tags/")) {
+			return fmt.Errorf("gitdns: ref %s has invalid peeled object %q", r.Name, r.Peeled)
 		}
 		if seen[r.Name] {
 			return fmt.Errorf("gitdns: duplicate ref %s", r.Name)
@@ -79,6 +88,9 @@ func (l *RefList) Marshal() []byte {
 	}
 	for _, r := range refs {
 		fmt.Fprintf(&b, "%s %s\n", r.SHA, r.Name)
+		if r.Peeled != "" {
+			fmt.Fprintf(&b, "%s %s%s\n", r.Peeled, r.Name, peeledSuffix)
+		}
 	}
 	return b.Bytes()
 }
@@ -116,6 +128,14 @@ func ParseRefList(raw []byte) (*RefList, error) {
 				return nil, fmt.Errorf("gitdns: symref line %q must be the first line and name HEAD and a target", line)
 			}
 			l.Head = target
+			continue
+		}
+		if tag, ok := strings.CutSuffix(name, peeledSuffix); ok {
+			n := len(l.Refs)
+			if n == 0 || l.Refs[n-1].Name != tag || l.Refs[n-1].Peeled != "" || !isSHA1(value) {
+				return nil, fmt.Errorf("gitdns: peeled line %q must follow its tag", line)
+			}
+			l.Refs[n-1].Peeled = value
 			continue
 		}
 		if n := len(l.Refs); n > 0 && name <= l.Refs[n-1].Name {
@@ -215,7 +235,7 @@ func validRefName(name string) bool {
 		}
 	}
 	for _, part := range strings.Split(name, "/") {
-		if part == "" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
+		if strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
 			return false
 		}
 	}

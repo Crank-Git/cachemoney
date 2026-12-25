@@ -142,6 +142,16 @@ func TestLoadStoreServesManifestUnderFileHash(t *testing.T) {
 	if servedUnderReMarshal && fileID != m.ID() {
 		t.Fatal("manifest served under a re-marshaled id that does not hash its bytes")
 	}
+
+	// A cached object is found again under the id it was asked for.
+	res = res.WithCache(NewCache(0))
+	if _, err := res.FetchByID(fileID, objectstore.TXT); err != nil {
+		t.Fatal(err)
+	}
+	srv.Forget(srv.manifestName(fileID))
+	if got, err := res.FetchByID(fileID, objectstore.TXT); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("second fetch missed the cache: %v", err)
+	}
 }
 
 func jsonIndent(m *objectstore.Manifest) ([]byte, error) {
@@ -154,4 +164,36 @@ func jsonIndent(m *objectstore.Manifest) ([]byte, error) {
 		return nil, err
 	}
 	return out.Bytes(), nil
+}
+
+// TestLoadStoreRejectsCorruptChunk flips one bit of a stored chunk, keeping
+// its length. The error names the manifest, so the broken object can be found.
+func TestLoadStoreRejectsCorruptChunk(t *testing.T) {
+	dir := t.TempDir()
+	m, chunks := objectstore.Build(randBytes(1000))
+	mb, err := m.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range []string{"manifests", "chunks"} {
+		if err := os.Mkdir(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "manifests", "x.json"), mb, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range m.ChunkIDs {
+		c := bytes.Clone(chunks[i])
+		if i == 1 {
+			c[7] ^= 1
+		}
+		if err := os.WriteFile(filepath.Join(dir, "chunks", string(id)), c, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err = NewServer(Zone("example.com"), 0).LoadStore(dir, objectstore.TXT)
+	if err == nil || !strings.Contains(err.Error(), "hash mismatch") || !strings.Contains(err.Error(), "x.json") {
+		t.Fatalf("err = %v, want a hash mismatch in x.json", err)
+	}
 }

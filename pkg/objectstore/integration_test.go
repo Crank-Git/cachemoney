@@ -24,20 +24,20 @@ func (s *DNSStore) Publish(m *Manifest, chunks [][]byte) {
 	b, _ := m.Bytes()
 	s.manifests[m.ID()] = []any{string(b)}
 	for i, c := range chunks {
-		s.chunks[m.ChunkIDs[i]] = s.frame(Frame{Index: i, Payload: c})
+		s.chunks[m.ChunkIDs[i]] = s.frame(c)
 	}
 }
 
-func (s *DNSStore) frame(f Frame) []any {
+func (s *DNSStore) frame(payload []byte) []any {
 	if s.transport == TXT {
-		out := make([]any, len(EncodeTXT(f)))
-		for i, r := range EncodeTXT(f) {
+		out := make([]any, len(EncodeTXT(payload)))
+		for i, r := range EncodeTXT(payload) {
 			out[i] = r
 		}
 		return out
 	}
-	out := make([]any, len(EncodeAAAA(f)))
-	for i, b := range EncodeAAAA(f) {
+	out := make([]any, len(EncodeAAAA(payload)))
+	for i, b := range EncodeAAAA(payload) {
 		out[i] = b
 	}
 	return out

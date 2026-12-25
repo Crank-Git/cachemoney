@@ -2,6 +2,7 @@ package dnszone
 
 import (
 	"errors"
+	"net"
 	"strconv"
 	"strings"
 	"testing"
@@ -134,6 +135,18 @@ func TestAuthoritativeResponses(t *testing.T) {
 			}
 		})
 	}
+	t.Run("REFUSED for other classes", func(t *testing.T) {
+		for _, class := range []uint16{dns.ClassCHAOS, dns.ClassHESIOD} {
+			resp := query(t, srv, manifest, dns.TypeTXT, func(q *dns.Msg) { q.Question[0].Qclass = class })
+			if resp.Rcode != dns.RcodeRefused || resp.Authoritative || len(resp.Answer)+len(resp.Ns) != 0 {
+				t.Fatalf("class %s: rcode=%s aa=%v answers=%d, want empty REFUSED", dns.ClassToString[class], dns.RcodeToString[resp.Rcode], resp.Authoritative, len(resp.Answer))
+			}
+		}
+		resp := query(t, srv, manifest, dns.TypeTXT, func(q *dns.Msg) { q.Question[0].Qclass = dns.ClassANY })
+		if len(resp.Answer) != 1 {
+			t.Fatalf("class ANY returned %d answers, want 1", len(resp.Answer))
+		}
+	})
 	t.Run("NOTIMP for non-QUERY opcodes", func(t *testing.T) {
 		for _, op := range []int{dns.OpcodeNotify, dns.OpcodeUpdate, dns.OpcodeStatus} {
 			resp := query(t, srv, manifest, dns.TypeTXT, func(q *dns.Msg) { q.Opcode = op })
@@ -197,6 +210,36 @@ func TestSetNameserver(t *testing.T) {
 	}
 }
 
+// TestNameserverAddress checks the nameserver's own name answers with the
+// addresses given for it, and with NODATA, not NXDOMAIN, for anything else: the
+// zone's NS record says the name exists.
+func TestNameserverAddress(t *testing.T) {
+	srv, _, shutdown := newTestServer(t, objectstore.TXT)
+	defer shutdown()
+	requireSOAAuthority(t, query(t, srv, "ns.example.com.", dns.TypeA, nil))
+	if rc := query(t, srv, "ns.example.com.", dns.TypeA, nil).Rcode; rc != dns.RcodeSuccess {
+		t.Fatalf("no address: rcode=%s, want NOERROR", dns.RcodeToString[rc])
+	}
+
+	srv.SetNameserver("dns1.example.com", net.ParseIP("192.0.2.1"), net.ParseIP("2001:db8::1"))
+	a := query(t, srv, "DNS1.example.com.", dns.TypeA, nil)
+	if len(a.Answer) != 1 || a.Answer[0].(*dns.A).A.String() != "192.0.2.1" || !a.Authoritative {
+		t.Fatalf("A answer = %v", a.Answer)
+	}
+	aaaa := query(t, srv, "dns1.example.com.", dns.TypeAAAA, nil)
+	if len(aaaa.Answer) != 1 || aaaa.Answer[0].(*dns.AAAA).AAAA.String() != "2001:db8::1" {
+		t.Fatalf("AAAA answer = %v", aaaa.Answer)
+	}
+	requireSOAAuthority(t, query(t, srv, "dns1.example.com.", dns.TypeTXT, nil))
+	if rc := query(t, srv, "ns.example.com.", dns.TypeA, nil).Rcode; rc != dns.RcodeNameError {
+		t.Fatalf("former nameserver name: rcode=%s, want NXDOMAIN", dns.RcodeToString[rc])
+	}
+	srv.SetNameserver("example.com", net.ParseIP("192.0.2.2"))
+	if a := query(t, srv, "example.com.", dns.TypeA, nil); len(a.Answer) != 1 {
+		t.Fatalf("nameserver at the apex: answer = %v", a.Answer)
+	}
+}
+
 // TestEDNSHandling checks the OPT record is echoed only when the query used
 // EDNS0, and an unsupported EDNS version gets BADVERS.
 func TestEDNSHandling(t *testing.T) {
@@ -249,7 +292,7 @@ func TestNonEDNSUDPTruncatedTo512(t *testing.T) {
 func TestResolverTreatsNXDOMAINAsNotFound(t *testing.T) {
 	srv, res, shutdown := newTestServer(t, objectstore.AAAA)
 	defer shutdown()
-	if _, _, err := res.fetch("missing.o.example.com.", objectstore.TXT); !errors.Is(err, errNotFound) {
+	if _, _, err := res.fetch(t.Context(), "missing.o.example.com.", objectstore.TXT); !errors.Is(err, errNotFound) {
 		t.Fatalf("NXDOMAIN fetch err=%v, want errNotFound", err)
 	}
 	data := randBytes(1500)

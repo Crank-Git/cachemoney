@@ -69,13 +69,13 @@ func TestChunkIDMatchesContent(t *testing.T) {
 // enc/dec pair signatures for the transport table.
 type transport struct {
 	name string
-	enc  func(Frame) []any
+	enc  func([]byte) []any
 	dec  func([]any) ([]byte, error)
 }
 
-func encTXT(f Frame) []any {
-	out := make([]any, len(EncodeTXT(f)))
-	for i, s := range EncodeTXT(f) {
+func encTXT(payload []byte) []any {
+	out := make([]any, len(EncodeTXT(payload)))
+	for i, s := range EncodeTXT(payload) {
 		out[i] = s
 	}
 	return out
@@ -89,9 +89,9 @@ func decTXT(v []any) ([]byte, error) {
 	return DecodeTXT(ss)
 }
 
-func encAAAA(f Frame) []any {
-	out := make([]any, len(EncodeAAAA(f)))
-	for i, b := range EncodeAAAA(f) {
+func encAAAA(payload []byte) []any {
+	out := make([]any, len(EncodeAAAA(payload)))
+	for i, b := range EncodeAAAA(payload) {
 		out[i] = b
 	}
 	return out
@@ -118,13 +118,9 @@ func TestReassembleRoundTripTransports(t *testing.T) {
 				t.Fatal(err)
 			}
 			m, chunks := Build(data)
-			frames := make([]Frame, len(chunks))
+			encoded := make([]any, len(chunks))
 			for i, c := range chunks {
-				frames[i] = Frame{Index: i, Payload: c}
-			}
-			encoded := make([]any, len(frames))
-			for i, f := range frames {
-				encoded[i] = tr.enc(f)
+				encoded[i] = tr.enc(c)
 			}
 			rebuilt := make(map[ObjectID][]byte, len(encoded))
 			for i, id := range m.ChunkIDs {
@@ -134,8 +130,8 @@ func TestReassembleRoundTripTransports(t *testing.T) {
 				}
 				// Transports like AAAA right-pad the final record; the manifest's
 				// ChunkLens trims this back, which Reassemble also does.
-				if len(p) > len(frames[i].Payload) {
-					p = p[:len(frames[i].Payload)]
+				if len(p) > len(chunks[i]) {
+					p = p[:len(chunks[i])]
 				}
 				rebuilt[id] = p
 			}
@@ -155,7 +151,7 @@ func TestReassembleOrderSafe(t *testing.T) {
 	// which is what lets us prove the decoder is order-independent.
 	data := bytes.Repeat([]byte("order "), 100)
 	_, chunks := Build(data)
-	recs := EncodeTXT(Frame{Index: 0, Payload: chunks[0]})
+	recs := EncodeTXT(chunks[0])
 	if len(recs) < 2 {
 		t.Fatalf("expected multiple txt pieces to test reordering, got %d", len(recs))
 	}
@@ -174,7 +170,7 @@ func TestReassembleOrderSafe(t *testing.T) {
 
 func TestReassembleDetectsTampering(t *testing.T) {
 	m, chunks := Build([]byte("do not tamper with this payload"))
-	recs := EncodeTXT(Frame{Index: 0, Payload: chunks[0]})
+	recs := EncodeTXT(chunks[0])
 	recs[0] = "0:" + "e290b3NvdCByZXR0b3Njb2RlZA==" // wrong base64 body
 	rebuilt := map[ObjectID][]byte{m.ChunkIDs[0]: mustDecodeTXT(t, recs)}
 	if _, err := Reassemble(m, rebuilt); err == nil {
@@ -265,7 +261,7 @@ func TestDecodeTXTErrorBranches(t *testing.T) {
 // TestEncodeTXTEmptyPayload documents that an empty payload encodes to a single
 // "0:" record and round-trips back to empty rather than to nil or padding.
 func TestEncodeTXTEmptyPayload(t *testing.T) {
-	recs := EncodeTXT(Frame{Index: 0, Payload: nil})
+	recs := EncodeTXT(nil)
 	if len(recs) != 1 || recs[0] != "0:" {
 		t.Fatalf("empty payload encode = %v, want [0:]", recs)
 	}
@@ -347,5 +343,17 @@ func TestReassembleTrimsLongChunk(t *testing.T) {
 	}
 	if !bytes.Equal(got, data) {
 		t.Fatalf("reassembled mismatch: got %d bytes, want %d", len(got), len(data))
+	}
+}
+
+// TestDecodeAAAAHugeLength checks a length prefix of 2^31 or more is rejected.
+// As a 32-bit int it is negative, which passed the bounds check and panicked.
+func TestDecodeAAAAHugeLength(t *testing.T) {
+	for _, first := range []byte{0x80, 0xff} {
+		addr := make([]byte, 16)
+		addr[1] = first // the top byte of the length, after the sequence byte
+		if _, err := DecodeAAAA([][]byte{addr}); err == nil {
+			t.Fatalf("length prefix %#x000000 accepted", first)
+		}
 	}
 }

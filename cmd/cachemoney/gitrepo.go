@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -53,6 +54,8 @@ func serveGit(args []string) error {
 		select {
 		case <-sig:
 			return nil
+		case err := <-g.srv.Failed():
+			return fmt.Errorf("serve-git: %w", err)
 		case <-tick:
 			changed, err := g.refresh()
 			if err != nil {
@@ -66,17 +69,19 @@ func serveGit(args []string) error {
 
 // gitServeConfig is the parsed serve-git command line.
 type gitServeConfig struct {
-	repo, name, zone, addr, tr, ns string
-	refresh                        time.Duration
-	transport                      objectstore.Transport
+	repo, name, zone, addr, tr string
+	ns                         nameserver
+	refresh                    time.Duration
+	transport                  objectstore.Transport
 }
 
-// gitServer is a running serve-git: the DNS server and the refs it last
-// published.
+// gitServer is a running serve-git: the DNS server, the git directory it
+// publishes, and the refs it last published.
 type gitServer struct {
-	cfg  gitServeConfig
-	srv  *dnszone.Server
-	refs *gitdns.RefList
+	cfg    gitServeConfig
+	gitDir string
+	srv    *dnszone.Server
+	refs   *gitdns.RefList
 }
 
 // startGitServer parses the serve-git flags, publishes the repository's refs
@@ -89,26 +94,31 @@ func startGitServer(args []string) (*gitServer, error) {
 	fs.StringVar(&cfg.zone, "zone", "example.com", "zone apex to serve")
 	fs.StringVar(&cfg.addr, "addr", "127.0.0.1:5300", "listen address (host:port)")
 	fs.StringVar(&cfg.tr, "tr", "txt", "transport: txt or aaaa")
-	fs.StringVar(&cfg.ns, "ns", "", "nameserver host for the zone's NS and SOA records (default ns.<zone>)")
+	cfg.ns.addFlags(fs)
 	fs.DurationVar(&cfg.refresh, "refresh", 30*time.Second, "how often to re-read the repository and republish changed refs (0 disables)")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
+	}
+	if fs.NArg() > 0 {
+		return nil, fmt.Errorf("serve-git: unexpected argument %q (use -repo to name the repository)", fs.Arg(0))
 	}
 	var err error
 	if cfg.transport, err = parseTransport(cfg.tr); err != nil {
 		return nil, err
 	}
+	gitDir, err := resolveGitDir(cfg.repo)
+	if err != nil {
+		return nil, err
+	}
 	if cfg.name == "" {
-		if cfg.name, err = defaultRepoName(cfg.repo); err != nil {
-			return nil, err
-		}
+		cfg.name = defaultRepoName(cfg.repo, gitDir)
 	}
 	if !gitdns.ValidRepoName(cfg.name) {
 		return nil, fmt.Errorf("serve-git: %q is not a valid repository name (one lowercase DNS label: a-z, 0-9, inner hyphens; not a 40-hex SHA)", cfg.name)
 	}
-	g := &gitServer{cfg: cfg, srv: dnszone.NewServer(dnszone.Zone(cfg.zone), 0)}
-	if cfg.ns != "" {
-		g.srv.SetNameserver(cfg.ns)
+	g := &gitServer{cfg: cfg, gitDir: gitDir, srv: dnszone.NewServer(dnszone.Zone(cfg.zone), 0)}
+	if err := cfg.ns.apply(g.srv); err != nil {
+		return nil, fmt.Errorf("serve-git: %w", err)
 	}
 	if _, err := g.refresh(); err != nil {
 		return nil, err
@@ -125,7 +135,7 @@ func startGitServer(args []string) (*gitServer, error) {
 // refresh re-reads the repository's refs and, if they changed, publishes any
 // new objects and then the new ref list. It reports whether the refs changed.
 func (g *gitServer) refresh() (bool, error) {
-	refs, err := readRefs(g.cfg.repo)
+	refs, err := readRefs(g.gitDir)
 	if err != nil {
 		return false, err
 	}
@@ -136,7 +146,7 @@ func (g *gitServer) refresh() (bool, error) {
 	for _, r := range refs.Refs {
 		roots = append(roots, r.SHA)
 	}
-	cf, err := openCatFile(g.cfg.repo)
+	cf, err := openCatFile(g.gitDir)
 	if err != nil {
 		return false, err
 	}
@@ -155,10 +165,30 @@ func (g *gitServer) refresh() (bool, error) {
 	return true, nil
 }
 
-// readRefs lists the repository's branches and tags and its HEAD: symbolic
-// when it names a listed branch, otherwise (detached) the commit it is at.
-func readRefs(repo string) (*gitdns.RefList, error) {
-	out, err := gitOutput(repo, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags")
+// resolveGitDir returns the absolute git directory of the repository at repo.
+// Git searches parent directories, so a repo without a .git of its own would
+// otherwise select, and publish, whichever repository contains it.
+func resolveGitDir(repo string) (string, error) {
+	found, err := gitOutput("-C", repo, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return "", err
+	}
+	// An explicit --git-dir turns the search off: ".git" matches a working
+	// tree's root and "." a bare repository.
+	for _, own := range []string{".git", "."} {
+		dir, err := gitOutput("-C", repo, "--git-dir", own, "rev-parse", "--absolute-git-dir")
+		if err == nil && dir == found {
+			return found, nil
+		}
+	}
+	return "", fmt.Errorf("serve-git: %s is not the root of a git repository (it is inside %s)", repo, found)
+}
+
+// readRefs lists the branches and tags in gitDir and its HEAD: symbolic when
+// it names one of them, otherwise (detached, or on some other ref) the commit
+// it is at.
+func readRefs(gitDir string) (*gitdns.RefList, error) {
+	out, err := gitOutput("--git-dir", gitDir, "for-each-ref", "--format=%(objectname) %(refname) %(*objectname)", "refs/heads", "refs/tags")
 	if err != nil {
 		return nil, err
 	}
@@ -167,17 +197,20 @@ func readRefs(repo string) (*gitdns.RefList, error) {
 		if line == "" {
 			continue
 		}
-		sha, name, ok := strings.Cut(line, " ")
-		if !ok {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
 			return nil, fmt.Errorf("serve-git: unexpected for-each-ref line %q", line)
 		}
-		refs.Refs = append(refs.Refs, gitdns.Ref{Name: name, SHA: sha})
-	}
-	if target, err := gitOutput(repo, "symbolic-ref", "-q", "HEAD"); err == nil {
-		if _, ok := refs.Lookup(target); ok {
-			refs.Head = target
+		ref := gitdns.Ref{Name: fields[1], SHA: fields[0]}
+		if len(fields) > 2 { // an annotated tag
+			ref.Peeled = fields[2]
 		}
-	} else if sha, err := gitOutput(repo, "rev-parse", "--verify", "-q", "HEAD^{commit}"); err == nil {
+		refs.Refs = append(refs.Refs, ref)
+	}
+	target, _ := gitOutput("--git-dir", gitDir, "symbolic-ref", "-q", "HEAD") // fails when detached
+	if _, ok := refs.Lookup(target); ok {
+		refs.Head = target
+	} else if sha, err := gitOutput("--git-dir", gitDir, "rev-parse", "--verify", "-q", "HEAD^{commit}"); err == nil {
 		refs.Refs = append(refs.Refs, gitdns.Ref{Name: "HEAD", SHA: sha})
 	}
 	if err := refs.Validate(); err != nil {
@@ -188,10 +221,11 @@ func readRefs(repo string) (*gitdns.RefList, error) {
 
 // defaultRepoName derives a repository name from the repository's directory:
 // lowercased, with runs of other characters turned into hyphens.
-func defaultRepoName(repo string) (string, error) {
-	top, err := gitOutput(repo, "rev-parse", "--show-toplevel")
+func defaultRepoName(repo, gitDir string) string {
+	top, err := gitOutput("-C", repo, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return "", err
+		// No working tree: a bare repository, or a .git directory itself.
+		top = strings.TrimSuffix(gitDir, ".git")
 	}
 	var b strings.Builder
 	for _, c := range strings.ToLower(filepath.Base(top)) {
@@ -206,12 +240,28 @@ func defaultRepoName(repo string) (string, error) {
 	if len(name) > 63 {
 		name = strings.TrimRight(name[:63], "-")
 	}
-	return name, nil
+	return name
 }
 
-// gitOutput runs git in repo and returns its trimmed stdout.
-func gitOutput(repo string, args ...string) (string, error) {
-	cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+// repoEnvVars are the environment variables that make git read a repository
+// other than the one named on its command line.
+var repoEnvVars = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"}
+
+// gitCommand prepares a git command that repoEnvVars cannot redirect and that
+// reads objects as they are stored, whatever `git replace` says.
+func gitCommand(args ...string) *exec.Cmd {
+	cmd := exec.Command("git", args...)
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return slices.Contains(repoEnvVars, name)
+	})
+	cmd.Env = append(cmd.Env, "GIT_NO_REPLACE_OBJECTS=1")
+	return cmd
+}
+
+// gitOutput runs git and returns its trimmed stdout.
+func gitOutput(args ...string) (string, error) {
+	cmd := gitCommand(args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -229,9 +279,9 @@ type catFile struct {
 	out *bufio.Reader
 }
 
-// openCatFile starts `git cat-file --batch` in repo.
-func openCatFile(repo string) (*catFile, error) {
-	cmd := exec.Command("git", "-C", repo, "cat-file", "--batch")
+// openCatFile starts `git cat-file --batch` on gitDir.
+func openCatFile(gitDir string) (*catFile, error) {
+	cmd := gitCommand("--git-dir", gitDir, "cat-file", "--batch")
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err

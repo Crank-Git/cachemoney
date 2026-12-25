@@ -37,11 +37,11 @@ func refsRepo(t *testing.T) string {
 // read as git reports them, and a detached HEAD becomes a HEAD ref.
 func TestReadRefs(t *testing.T) {
 	src := refsRepo(t)
-	refs, err := readRefs(src)
+	refs, err := readRefs(filepath.Join(src, ".git"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := git(t, src, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags")
+	want := git(t, src, "show-ref", "--heads", "--tags", "--dereference")
 	got := strings.TrimSpace(strings.TrimPrefix(string(refs.Marshal()), "@refs/heads/main HEAD\n"))
 	if got != want {
 		t.Fatalf("refs\n%s\nwant\n%s", got, want)
@@ -55,7 +55,7 @@ func TestReadRefs(t *testing.T) {
 	}
 
 	git(t, src, "checkout", "-q", "--detach", "HEAD")
-	refs, err = readRefs(src)
+	refs, err = readRefs(filepath.Join(src, ".git"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,9 +78,9 @@ func TestDefaultRepoName(t *testing.T) {
 			t.Fatal(err)
 		}
 		git(t, p, "init", "-q")
-		got, err := defaultRepoName(p)
-		if err != nil || got != want {
-			t.Fatalf("defaultRepoName(%q) = %q, %v; want %q", dir, got, err, want)
+		got := defaultRepoName(p, filepath.Join(p, ".git"))
+		if got != want {
+			t.Fatalf("defaultRepoName(%q) = %q, want %q", dir, got, want)
 		}
 		if !gitdns.ValidRepoName(got) {
 			t.Fatalf("%q is not a valid repo name", got)
@@ -179,6 +179,28 @@ func TestServeGitPublishesAndRefreshesRefs(t *testing.T) {
 	}
 }
 
+// TestServeGitNameserverIP checks -ns-ip gives the nameserver's name an
+// address, and is refused for a host this server is not asked about.
+func TestServeGitNameserverIP(t *testing.T) {
+	args := []string{"-repo", refsRepo(t), "-name", "demo", "-addr", "127.0.0.1:0", "-refresh", "0", "-ns-ip", "192.0.2.1", "-ns-ip", "2001:db8::1"}
+	g, err := startGitServer(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.srv.Shutdown()
+	for _, qtype := range []uint16{dns.TypeA, dns.TypeAAAA} {
+		q := new(dns.Msg)
+		q.SetQuestion("ns.example.com.", qtype)
+		resp, err := dns.Exchange(q, "127.0.0.1:"+strconv.Itoa(g.srv.Port()))
+		if err != nil || len(resp.Answer) != 1 {
+			t.Fatalf("%s: %v, %v", dns.TypeToString[qtype], resp, err)
+		}
+	}
+	if _, err := startGitServer(append(args, "-ns", "dns1.provider.net")); err == nil || !strings.Contains(err.Error(), "outside example.com") {
+		t.Fatalf("-ns-ip for a host outside the zone: %v", err)
+	}
+}
+
 func mustLookup(t *testing.T, refs *gitdns.RefList, name string) string {
 	t.Helper()
 	sha, ok := refs.Lookup(name)
@@ -191,8 +213,8 @@ func mustLookup(t *testing.T, refs *gitdns.RefList, name string) string {
 // objectCount counts git-object records (<sha>.g) the server holds.
 func objectCount(g *gitServer) int {
 	n := 0
-	for _, sha := range strings.Fields(gitOutputMust(g.cfg.repo)) {
-		if g.srv.Has(dns.Fqdn(sha + ".g.example.com")) {
+	for _, sha := range strings.Fields(gitOutputMust(g.gitDir)) {
+		if g.srv.Has(dns.Fqdn(sha+".g.example.com"), g.cfg.transport) {
 			n++
 		}
 	}
@@ -200,10 +222,182 @@ func objectCount(g *gitServer) int {
 }
 
 // gitOutputMust lists every object id in the repository.
-func gitOutputMust(repo string) string {
-	out, err := gitOutput(repo, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)")
+func gitOutputMust(gitDir string) string {
+	out, err := gitOutput("--git-dir", gitDir, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)")
 	if err != nil {
 		panic(err)
 	}
 	return out
+}
+
+// TestServeGitRefusesEnclosingRepo checks that -repo must name a repository
+// itself. Git searches upward, so a directory without a .git used to publish
+// whichever repository contained it.
+func TestServeGitRefusesEnclosingRepo(t *testing.T) {
+	outer := refsRepo(t)
+	sub := filepath.Join(outer, "site")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	g, err := startGitServer([]string{"-repo", sub, "-name", "site", "-addr", "127.0.0.1:0", "-refresh", "0"})
+	if err == nil {
+		g.srv.Shutdown()
+		t.Fatal("served the enclosing repository")
+	}
+	if !strings.Contains(err.Error(), "not the root of a git repository") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// TestServeGitIgnoresGitDirEnv checks that git's own environment variables
+// cannot redirect serve-git away from -repo.
+func TestServeGitIgnoresGitDirEnv(t *testing.T) {
+	src, other := refsRepo(t), refsRepo(t)
+	git(t, other, "commit", "-q", "--allow-empty", "-m", "private")
+	want := git(t, src, "rev-parse", "HEAD")
+	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
+	t.Setenv("GIT_OBJECT_DIRECTORY", filepath.Join(other, ".git", "objects"))
+
+	g, err := startGitServer([]string{"-repo", src, "-name", "demo", "-addr", "127.0.0.1:0", "-refresh", "0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.srv.Shutdown()
+	if got := mustLookup(t, g.refs, "refs/heads/main"); got != want {
+		t.Fatalf("main = %s, want %s from -repo", got, want)
+	}
+}
+
+// TestServeGitRefreshKeepsRepo removes a nested repository's .git while it is
+// being served, as a redeploy does. The refresh must fail and keep the refs
+// already served, not fall back to the repository around it.
+func TestServeGitRefreshKeepsRepo(t *testing.T) {
+	outer := refsRepo(t)
+	site := filepath.Join(outer, "site")
+	if err := os.Mkdir(site, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(t, site, "init", "-q", "-b", "main")
+	git(t, site, "commit", "-q", "--allow-empty", "-m", "site")
+	g, err := startGitServer([]string{"-repo", site, "-name", "site", "-addr", "127.0.0.1:0", "-refresh", "0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.srv.Shutdown()
+	served := string(g.refs.Marshal())
+
+	gitDir, away := filepath.Join(site, ".git"), filepath.Join(site, "away")
+	if err := os.Rename(gitDir, away); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := g.refresh(); err == nil || changed {
+		t.Fatalf("refresh without .git: changed=%v err=%v", changed, err)
+	}
+	if got := string(g.refs.Marshal()); got != served {
+		t.Fatalf("now serving\n%s\nwant\n%s", got, served)
+	}
+
+	if err := os.Rename(away, gitDir); err != nil {
+		t.Fatal(err)
+	}
+	git(t, site, "tag", "back")
+	if changed, err := g.refresh(); err != nil || !changed {
+		t.Fatalf("refresh after .git returned: changed=%v err=%v", changed, err)
+	}
+	mustLookup(t, g.refs, "refs/tags/back")
+}
+
+// TestServeGitRepoForms checks the other layouts -repo accepts: a bare
+// repository, a linked worktree (whose .git is a file), and a symlink.
+func TestServeGitRepoForms(t *testing.T) {
+	src := refsRepo(t)
+	dir := t.TempDir()
+	want := git(t, src, "rev-parse", "refs/heads/main")
+	git(t, dir, "clone", "-q", "--bare", src, "bare.git")
+	git(t, src, "worktree", "add", "-q", filepath.Join(dir, "wt"), "dev")
+	if err := os.Symlink(src, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for _, repo := range []string{"bare.git", "wt", "link"} {
+		t.Run(repo, func(t *testing.T) {
+			g, err := startGitServer([]string{"-repo", filepath.Join(dir, repo), "-name", "demo", "-addr", "127.0.0.1:0", "-refresh", "0"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer g.srv.Shutdown()
+			if got := mustLookup(t, g.refs, "refs/heads/main"); got != want {
+				t.Fatalf("main = %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+// TestServeGitNamesBareRepo checks a repository without a working tree gets a
+// default name, without the ".git" that bare repositories end in.
+func TestServeGitNamesBareRepo(t *testing.T) {
+	src := refsRepo(t)
+	dir := t.TempDir()
+	git(t, dir, "clone", "-q", "--bare", src, "demo.git")
+	git(t, dir, "clone", "-q", "--bare", src, "plain")
+	git(t, dir, "clone", "-q", src, "work")
+	for repo, want := range map[string]string{"demo.git": "demo", "plain": "plain", "work/.git": "work"} {
+		t.Run(repo, func(t *testing.T) {
+			g, err := startGitServer([]string{"-repo", filepath.Join(dir, repo), "-addr", "127.0.0.1:0", "-refresh", "0"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer g.srv.Shutdown()
+			if g.cfg.name != want {
+				t.Fatalf("name = %q, want %q", g.cfg.name, want)
+			}
+		})
+	}
+}
+
+// TestServeGitIgnoresReplaceRefs serves a repository with a `git replace`
+// entry. Git then returns the replacement's bytes for the original id, which
+// failed the hash check and stopped the server.
+func TestServeGitIgnoresReplaceRefs(t *testing.T) {
+	src := refsRepo(t)
+	git(t, src, "commit", "-q", "--allow-empty", "-m", "two")
+	git(t, src, "replace", "--graft", "HEAD")
+	g, err := startGitServer([]string{"-repo", src, "-name", "demo", "-addr", "127.0.0.1:0", "-refresh", "0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.srv.Shutdown()
+	res := dnszone.NewResolver("127.0.0.1:"+strconv.Itoa(g.srv.Port()), dnszone.Zone("example.com"), 2*time.Second).WithObjectSuffix("g")
+	head := git(t, src, "rev-parse", "HEAD")
+	objs, err := gitdns.Fetch(res, head, objectstore.TXT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(objs[head].Parents); n != 1 {
+		t.Fatalf("served commit has %d parents, want the original's 1", n)
+	}
+}
+
+// TestReadRefsUnlistedHead points HEAD at a ref that is neither a branch nor a
+// tag. Git advertises the commit, so it is listed the way a detached HEAD is.
+func TestReadRefsUnlistedHead(t *testing.T) {
+	src := refsRepo(t)
+	git(t, src, "commit", "-q", "--allow-empty", "-m", "two")
+	git(t, src, "update-ref", "refs/custom/x", "HEAD")
+	git(t, src, "symbolic-ref", "HEAD", "refs/custom/x")
+	refs, err := readRefs(filepath.Join(src, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mustLookup(t, refs, "HEAD"); got != git(t, src, "rev-parse", "refs/custom/x") || refs.Head != "" {
+		t.Fatalf("HEAD = %s (symbolic %q)", got, refs.Head)
+	}
+
+	// A HEAD that names a branch with no commits yet is still left out.
+	git(t, src, "symbolic-ref", "HEAD", "refs/heads/unborn")
+	if refs, err = readRefs(filepath.Join(src, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := refs.Lookup("HEAD"); ok || refs.Head != "" {
+		t.Fatalf("unborn HEAD listed:\n%s", refs.Marshal())
+	}
 }

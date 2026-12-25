@@ -7,9 +7,9 @@
 // The helper speaks the git remote-helpers protocol (see git-remote-helpers(7)):
 // git drives it with a small line command language on stdin and reads the
 // response on stdout. For fetching, the helper builds a packfile of the
-// reachable objects and writes them into git's object store via `git
-// unpack-objects` (the remote-helper "fetch" path never consumes the packfile
-// the helper emits on stdout, so the objects must be installed directly).
+// reachable objects and writes it into git's object store via `git index-pack`
+// (the remote-helper "fetch" path never consumes the packfile the helper emits
+// on stdout, so the objects must be installed directly).
 //
 // Configuration is read from GIT_REMOTE_DNS_* environment variables, which git
 // passes through to the helper:
@@ -31,6 +31,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -49,6 +50,16 @@ type helper struct {
 	r         *dnszone.Resolver
 	transport objectstore.Transport
 	out       *bufio.Writer
+	warned    []string // git flags already reported as ignored
+}
+
+// limitFlags maps the protocol options that ask for less than everything to
+// the git flags that set them.
+var limitFlags = map[string]string{
+	"depth":        "--depth",
+	"deepen-since": "--shallow-since",
+	"deepen-not":   "--shallow-exclude",
+	"filter":       "--filter",
 }
 
 // config holds the helper's environment-driven settings.
@@ -115,7 +126,7 @@ func newHelper(rawURL string) (*helper, error) {
 	switch strings.ToLower(cfg.transport) {
 	case "", "txt":
 		transport = objectstore.TXT
-	case "aaaa", "aa":
+	case "aaaa":
 		transport = objectstore.AAAA
 	default:
 		return nil, fmt.Errorf("invalid transport %q (want txt or aaaa)", cfg.transport)
@@ -133,7 +144,7 @@ func newHelper(rawURL string) (*helper, error) {
 	}
 
 	r := dnszone.NewResolver(cfg.server, dnszone.Zone(cfg.zone), mustDuration(cfg.timeout))
-	r = r.WithObjectSuffix("g").WithConcurrency(0)
+	r = r.WithObjectSuffix("g")
 
 	return &helper{
 		id:        id,
@@ -258,15 +269,27 @@ func (h *helper) dispatch(line string, sc *bufio.Reader) error {
 	switch fields[0] {
 	case "capabilities":
 		fmt.Fprintln(h.out, "fetch")
+		fmt.Fprintln(h.out, "option")
 		fmt.Fprintln(h.out) // capabilities end with a blank line
+	case "option": // "option <name> <value>"
+		if len(fields) < 2 {
+			return fmt.Errorf("malformed command %q", line)
+		}
+		// None are supported. Git keeps quiet about that, so say when one the
+		// user asked for has no effect. Git can send an option twice.
+		if flag := limitFlags[fields[1]]; flag != "" && !slices.Contains(h.warned, flag) {
+			h.warned = append(h.warned, flag)
+			fmt.Fprintf(os.Stderr, "warning: %s is not supported over dns:// and is ignored\n", flag)
+		}
+		fmt.Fprintln(h.out, "unsupported")
 	case "list":
 		if err := h.cmdList(h.out); err != nil {
 			return err
 		}
 	case "fetch":
 		shas := []string{}
-		if f := strings.Fields(line); len(f) >= 2 && f[0] == "fetch" {
-			shas = append(shas, f[1])
+		if len(fields) >= 2 {
+			shas = append(shas, fields[1])
 		}
 		shas = append(shas, h.readFetchBatch(sc)...)
 		trace(">> fetch shas:", shas)
@@ -292,9 +315,6 @@ func (h *helper) readFetchBatch(sc *bufio.Reader) []string {
 		fields := strings.Fields(line)
 		if len(fields) >= 2 && fields[0] == "fetch" {
 			shas = append(shas, fields[1])
-		}
-		if err == io.EOF {
-			break
 		}
 	}
 	return shas
@@ -331,21 +351,18 @@ func (h *helper) cmdList(w io.Writer) error {
 // batch is complete -- which is why the pack is installed before that final
 // newline is emitted.
 //
-// All requested tips are walked in one pass, and objects already in the local
-// repository are skipped with everything below them, so a fetch after new
-// commits only downloads the new objects.
+// All requested tips are walked in one pass, and objects reachable from local
+// refs are skipped with everything below them, so a fetch after new commits
+// only downloads the new objects.
 func (h *helper) cmdFetch(shas []string, w io.Writer) error {
 	if len(shas) == 0 {
 		return fmt.Errorf("fetch batch names no objects")
 	}
-	local, err := openLocalObjects()
+	local, err := reachableObjects()
 	if err != nil {
 		return err
 	}
-	merged, err := gitdns.FetchAll(h.r, shas, h.transport, local.has)
-	if cerr := local.Close(); err == nil && cerr != nil {
-		err = cerr
-	}
+	merged, err := gitdns.FetchAll(h.r, shas, h.transport, func(sha string) bool { return local[sha] })
 	if err != nil {
 		return err
 	}
@@ -374,81 +391,62 @@ func (h *helper) fetchInstall(merged map[string]*gitobj.Object) error {
 	// emits on stdout, so a pack written there is orphaned and its objects never
 	// reach the object store. Materialize the pack's objects directly into git's
 	// object store instead: GIT_DIR is inherited from git and points at the
-	// clone's .git, so `git unpack-objects` installs the loose objects there.
+	// clone's .git, so `git index-pack` installs the pack there.
 	return h.installObjects(pack)
 }
 
-// localObjects answers whether the repository git is fetching into (the
-// inherited GIT_DIR) already holds an object, through one long-running
-// `git cat-file --batch-check` process. It is not safe for concurrent use;
-// gitobj.WalkAll calls it from one goroutine.
-type localObjects struct {
-	cmd *exec.Cmd
-	in  io.WriteCloser
-	out *bufio.Reader
-	err error
-}
-
-// openLocalObjects starts the batch-check process.
-func openLocalObjects() (*localObjects, error) {
-	cmd := exec.Command("git", "cat-file", "--batch-check=%(objectname)")
-	cmd.Env = os.Environ() // keep the GIT_DIR git set for the fetch
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, err
-	}
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("git cat-file --batch-check: %w", err)
-	}
-	return &localObjects{cmd: cmd, in: in, out: bufio.NewReader(out)}, nil
-}
-
-// has reports whether sha is present locally. On a read error it reports
-// false (the object is fetched) and Close returns the error.
-func (l *localObjects) has(sha string) bool {
-	if l.err != nil {
-		return false
-	}
-	if _, err := fmt.Fprintf(l.in, "%s\n", sha); err != nil {
-		l.err = err
-		return false
-	}
-	line, err := l.out.ReadString('\n')
-	if err != nil {
-		l.err = err
-		return false
-	}
-	return strings.TrimSpace(line) == sha
-}
-
-// Close ends the batch-check process and reports any read error.
-func (l *localObjects) Close() error {
-	_ = l.in.Close()
-	if err := l.cmd.Wait(); err != nil && l.err == nil {
-		l.err = fmt.Errorf("git cat-file --batch-check: %w", err)
-	}
-	return l.err
-}
-
-// installObjects runs `git unpack-objects` to materialize the pack's objects
-// into the object store selected by the GIT_DIR inherited from git.
-func (h *helper) installObjects(pack []byte) error {
-	var stdin bytes.Buffer
-	stdin.Write(pack)
+// reachableObjects lists every object reachable from the refs of the
+// repository git is fetching into (the inherited GIT_DIR), and of any
+// repository it borrows objects from. Only these are sure to have everything
+// below them: an object that merely exists may be left over from an
+// interrupted fetch.
+func reachableObjects() (map[string]bool, error) {
+	// A partial clone lacks some objects on purpose. --missing leaves them out
+	// of the list; without it git would fetch them from this same remote,
+	// starting another helper that asks again.
+	cmd := exec.Command("git", "rev-list", "--objects", "--all", "--alternate-refs", "--missing=allow-promisor")
 	var errb bytes.Buffer
-	cmd := exec.Command("git", "unpack-objects", "-r")
-	cmd.Env = os.Environ() // keep the GIT_DIR git set for the clone
-	cmd.Stdin = &stdin
-	cmd.Stdout = os.Stderr
+	cmd.Stderr = &errb
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("git rev-list: %v: %s", err, strings.TrimSpace(errb.String()))
+	}
+	objects := make(map[string]bool)
+	for line := range strings.Lines(string(out)) {
+		// Trees and blobs are followed by a path.
+		sha, _, _ := strings.Cut(strings.TrimSpace(line), " ")
+		objects[sha] = true
+	}
+	return objects, nil
+}
+
+// installObjects runs `git index-pack` to add the pack to the object store
+// selected by the GIT_DIR inherited from git. The pack appears there only once
+// it is complete, so an interrupted install leaves no objects behind.
+func (h *helper) installObjects(pack []byte) error {
+	args := []string{"index-pack", "--stdin"}
+	if fsckObjects() {
+		args = append(args, "--strict")
+	}
+	var errb bytes.Buffer
+	cmd := exec.Command("git", args...)
+	cmd.Stdin = bytes.NewReader(pack)
 	cmd.Stderr = &errb
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("git unpack-objects: %v: %s", err, strings.TrimSpace(errb.String()))
+		return fmt.Errorf("git index-pack: %v: %s", err, strings.TrimSpace(errb.String()))
 	}
 	return nil
+}
+
+// fsckObjects reports whether git is configured to check fetched objects:
+// fetch.fsckObjects, or transfer.fsckObjects when that is unset.
+func fsckObjects() bool {
+	for _, key := range []string{"fetch.fsckObjects", "transfer.fsckObjects"} {
+		if out, err := exec.Command("git", "config", "--type=bool", "--get", key).Output(); err == nil {
+			return strings.TrimSpace(string(out)) == "true"
+		}
+	}
+	return false
 }
 
 // buildPack writes the objects as loose objects in a temporary object store and
@@ -470,15 +468,12 @@ func (h *helper) buildPack(objects map[string]*gitobj.Object) ([]byte, error) {
 	// forces `git init` to create a fresh repo at tmp instead of reusing the
 	// inherited GIT_DIR (which would leave us with only an objects/ dir).
 	initCmd := exec.Command("git", "init", "-q", tmp)
-	initCmd.Env = environWithoutGitDir()
+	// The objects have SHA-1 ids, whatever init.defaultObjectFormat says.
+	initCmd.Env = append(environWithoutGitDir(), "GIT_DEFAULT_HASH=sha1")
 	if err := initCmd.Run(); err != nil {
 		return nil, fmt.Errorf("git init: %w", err)
 	}
 	storeDir := filepath.Join(tmp, ".git", "objects")
-	if err := os.MkdirAll(storeDir, 0o755); err != nil {
-		return nil, err
-	}
-	_ = os.MkdirAll(filepath.Join(tmp, ".git", "objects", "pack"), 0o755)
 	for sha, o := range objects {
 		dir := filepath.Join(storeDir, sha[:2])
 		if err := os.MkdirAll(dir, 0o755); err != nil {

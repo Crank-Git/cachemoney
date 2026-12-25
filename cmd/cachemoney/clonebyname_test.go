@@ -176,3 +176,45 @@ func TestCloneByNameAndPull(t *testing.T) {
 		})
 	}
 }
+
+// TestPullFollowsAnnotatedTags pulls new tags over dns:// and file:// and
+// expects the same ones: git brings in a tag with the history it belongs to,
+// and leaves a tag on a commit it did not fetch.
+func TestPullFollowsAnnotatedTags(t *testing.T) {
+	src := refsRepo(t)
+	bin := t.TempDir()
+	cm := buildInto(t, ".", bin, "cachemoney")
+	buildInto(t, "../git-remote-dns", bin, "git-remote-dns")
+	port := startServeGitProcess(t, cm, "-repo", src, "-name", "demo", "-addr", "127.0.0.1:0", "-refresh", "200ms")
+	t.Setenv("GIT_REMOTE_DNS_ZONE", "example.com")
+	t.Setenv("GIT_REMOTE_DNS_SERVER", "127.0.0.1:"+strconv.Itoa(port))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	parent := t.TempDir()
+	git(t, parent, "clone", "-q", "dns://demo", "dns")
+	git(t, parent, "clone", "-q", "file://"+src, "file")
+
+	git(t, src, "commit", "-q", "--allow-empty", "-m", "two")
+	git(t, src, "tag", "-a", "v2", "-m", "release v2")
+	git(t, src, "tag", "-a", "v2-rc", "-m", "a name that sorts between v2 and its peeled line")
+	git(t, src, "tag", "-a", "nested", "-m", "a tag of a tag", "v2")
+	git(t, src, "tag", "light2")
+	git(t, src, "checkout", "-q", "--detach")
+	git(t, src, "commit", "-q", "--allow-empty", "-m", "on no branch")
+	git(t, src, "tag", "-a", "stray", "-m", "stray")
+	git(t, src, "checkout", "-q", "main")
+	waitForRef(t, port, "txt", "refs/tags/stray", git(t, src, "rev-parse", "stray"))
+
+	tags := map[string]string{}
+	for _, clone := range []string{"dns", "file"} {
+		git(t, filepath.Join(parent, clone), "pull", "-q", "--ff-only")
+		tags[clone] = git(t, filepath.Join(parent, clone), "show-ref", "--tags")
+	}
+	if tags["dns"] != tags["file"] {
+		t.Fatalf("tags after a pull over dns://\n%s\nover file://\n%s", tags["dns"], tags["file"])
+	}
+	if !strings.Contains(tags["dns"], "refs/tags/v2\n") || strings.Contains(tags["dns"], "stray") {
+		t.Fatalf("tags after a pull:\n%s", tags["dns"])
+	}
+	git(t, filepath.Join(parent, "dns"), "fsck", "--full", "--no-dangling")
+}

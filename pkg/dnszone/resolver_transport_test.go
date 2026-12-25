@@ -1,7 +1,9 @@
 package dnszone
 
 import (
+	"bufio"
 	"bytes"
+	"compress/gzip"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -14,7 +16,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -178,8 +182,7 @@ func TestResolverDoT(t *testing.T) {
 
 // TestResolverOptionSetters verifies the transport option setters configure the
 // resolver's network, server, and underlying client as documented, exercising
-// the newClient branches (plain TCP and the system-root DoT path) and
-// systemRootsTLS.
+// the newClient branches.
 func TestResolverOptionSetters(t *testing.T) {
 	base := NewResolver("", Zone("example.com"), 5*time.Second)
 
@@ -273,7 +276,7 @@ func TestExchangeDoHErrors(t *testing.T) {
 			if tc.client != nil {
 				r.dohClient = tc.client
 			}
-			_, err := r.exchangeDoH(m)
+			_, err := r.exchangeDoH(t.Context(), m)
 			if err == nil {
 				t.Fatalf("exchangeDoH succeeded, want error containing %q", tc.wantSub)
 			}
@@ -291,3 +294,147 @@ type errBody struct{ err error }
 
 func (e *errBody) Read([]byte) (int, error) { return 0, e.err }
 func (e *errBody) Close() error             { return nil }
+
+// TestDoTNeverFallsBackToCleartext truncates every answer sent over TLS, on a
+// port that also accepts cleartext. The resolver used to ask again over plain
+// TCP, showing the network the name being fetched.
+func TestDoTNeverFallsBackToCleartext(t *testing.T) {
+	cert, roots := selfSignedCert(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var cleartext atomic.Int32
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				r := bufio.NewReader(conn)
+				if first, err := r.Peek(1); err != nil || first[0] != 0x16 { // a TLS handshake
+					cleartext.Add(1)
+					return
+				}
+				c := &dns.Conn{Conn: tls.Server(bufferedConn{conn, r}, cert)}
+				q, err := c.ReadMsg()
+				if err != nil {
+					return
+				}
+				resp := new(dns.Msg).SetReply(q)
+				resp.Truncated = true
+				_ = c.WriteMsg(resp)
+			}()
+		}
+	}()
+
+	res := NewResolver("", Zone("example.com"), time.Second).WithDoTConfig(ln.Addr().String(), roots)
+	_, err = res.FetchRaw("x", objectstore.TXT)
+	if n := cleartext.Load(); n != 0 {
+		t.Fatalf("%d cleartext connections", n)
+	}
+	if err == nil || !strings.Contains(err.Error(), "truncated") {
+		t.Fatalf("err = %v, want a truncated answer reported", err)
+	}
+}
+
+// bufferedConn is a connection whose first bytes have been read into r.
+type bufferedConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c bufferedConn) Read(p []byte) (int, error) { return c.r.Read(p) }
+
+// TestTruncatedEmptyAnswerIsNotNotFound truncates an answer to nothing over
+// both UDP and TCP. That says nothing about whether the record exists.
+func TestTruncatedEmptyAnswerIsNotNotFound(t *testing.T) {
+	h := dns.HandlerFunc(func(w dns.ResponseWriter, q *dns.Msg) {
+		resp := new(dns.Msg).SetReply(q)
+		resp.Truncated = true
+		_ = w.WriteMsg(resp)
+	})
+	addr := startHandler(t, h)
+	_, err := NewResolver(addr, Zone("example.com"), time.Second).FetchRaw("x", objectstore.TXT)
+	if err == nil || errors.Is(err, errNotFound) || !strings.Contains(err.Error(), "truncated") {
+		t.Fatalf("err = %v, want a truncated answer reported", err)
+	}
+}
+
+// TestUnknownNetworkFails checks a misspelled network is an error. Every
+// unknown value used to mean cleartext UDP, including attempts at DNS over TLS.
+func TestUnknownNetworkFails(t *testing.T) {
+	srv, id := publishObject(t, []byte("x"))
+	if err := srv.Start("127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Shutdown()
+	res := NewResolver("127.0.0.1:"+strconv.Itoa(srv.Port()), Zone("example.com"), time.Second)
+	for _, network := range []string{"tls", "dot", "TCP-TLS", "TCP", ""} {
+		if _, err := res.WithNet(network).FetchByID(id, objectstore.TXT); err == nil || !strings.Contains(err.Error(), "unknown network") {
+			t.Errorf("WithNet(%q): err = %v, want an unknown network error", network, err)
+		}
+	}
+	for _, network := range []string{"udp", "tcp"} {
+		if _, err := res.WithNet(network).FetchByID(id, objectstore.TXT); err != nil {
+			t.Errorf("WithNet(%q): %v", network, err)
+		}
+	}
+}
+
+// TestDoHResponseSizeLimited serves 1 MiB of zeros, 1 KiB once compressed.
+// Only what one DNS message can hold may be read, and asking again is no use.
+func TestDoHResponseSizeLimited(t *testing.T) {
+	var body bytes.Buffer
+	z := gzip.NewWriter(&body)
+	if _, err := z.Write(make([]byte, 1<<20)); err != nil {
+		t.Fatal(err)
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int32
+	doh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Encoding", "gzip")
+		_, _ = w.Write(body.Bytes())
+	}))
+	defer doh.Close()
+	_, err := NewResolver("", Zone("example.com"), 0).WithDoH(doh.URL).FetchRaw("x", objectstore.TXT)
+	if err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Fatalf("err = %v, want the response refused for its size", err)
+	}
+	if n := requests.Load(); n != 1 {
+		t.Fatalf("%d requests, want 1", n)
+	}
+}
+
+// TestDoTDefaultPort checks the forms the WithDoT documentation shows.
+func TestDoTDefaultPort(t *testing.T) {
+	res := NewResolver("", Zone("example.com"), time.Second)
+	for host, want := range map[string]string{
+		"1.1.1.1":              "1.1.1.1:853",
+		"dns.google":           "dns.google:853",
+		"dns.google:8853":      "dns.google:8853",
+		"2606:4700:4700::1111": "[2606:4700:4700::1111]:853",
+		"[::1]":                "[::1]:853",
+		"[::1]:8853":           "[::1]:8853",
+	} {
+		if got := res.WithDoT(host).server; got != want {
+			t.Errorf("WithDoT(%q) uses %q, want %q", host, got, want)
+		}
+		if got := res.WithDoTConfig(host, nil).server; got != want {
+			t.Errorf("WithDoTConfig(%q) uses %q, want %q", host, got, want)
+		}
+	}
+}
+
+// TestNegativeTimeoutMeansDefault: every query used to time out at once.
+func TestNegativeTimeoutMeansDefault(t *testing.T) {
+	if got := NewResolver("", Zone("example.com"), -5*time.Second).timeout; got != 5*time.Second {
+		t.Fatalf("timeout = %v, want 5s", got)
+	}
+}
