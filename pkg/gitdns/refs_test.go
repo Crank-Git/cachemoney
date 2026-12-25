@@ -155,7 +155,7 @@ func TestValidRepoName(t *testing.T) {
 func TestPublishFetchRefs(t *testing.T) {
 	for _, tr := range []objectstore.Transport{objectstore.TXT, objectstore.AAAA} {
 		t.Run("transport="+strconv.Itoa(int(tr)), func(t *testing.T) {
-			srv := dnszone.NewServer(dnszone.Zone("example.com"))
+			srv := dnszone.NewServer(dnszone.Zone("example.com"), 0)
 			if err := srv.Start("127.0.0.1:0"); err != nil {
 				t.Fatal(err)
 			}

@@ -100,7 +100,7 @@ func (f *faultyServer) queries() (total, names int) {
 // server and the object's id.
 func publishObject(t *testing.T, data []byte) (*Server, objectstore.ObjectID) {
 	t.Helper()
-	srv := NewServer(Zone("example.com"))
+	srv := NewServer(Zone("example.com"), DefaultTTL)
 	m, chunks := objectstore.Build(data)
 	if err := srv.Publish(m, chunks, objectstore.TXT); err != nil {
 		t.Fatal(err)
@@ -237,7 +237,7 @@ func TestOversizedObjectRefused(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			srv := NewServer(Zone("example.com"))
+			srv := NewServer(Zone("example.com"), DefaultTTL)
 			if err := srv.publishManifestBytes(srv.manifestName(m.ID()), raw, objectstore.TXT, DefaultTTL); err != nil {
 				t.Fatal(err)
 			}

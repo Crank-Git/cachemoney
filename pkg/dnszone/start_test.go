@@ -39,7 +39,7 @@ func TestStartFailsWhenTCPPortTaken(t *testing.T) {
 	defer ln.Close()
 	addr := ln.Addr().String()
 
-	srv := NewServer(Zone("example.com"))
+	srv := NewServer(Zone("example.com"), 0)
 	if err := startWithin(t, srv, addr, 3*time.Second); err == nil {
 		srv.Shutdown()
 		t.Fatalf("Start(%s) succeeded with the TCP port taken", addr)
@@ -61,7 +61,7 @@ func TestStartFailsWhenUDPPortTaken(t *testing.T) {
 	defer pc.Close()
 	addr := pc.LocalAddr().String()
 
-	srv := NewServer(Zone("example.com"))
+	srv := NewServer(Zone("example.com"), 0)
 	if err := startWithin(t, srv, addr, 3*time.Second); err == nil {
 		srv.Shutdown()
 		t.Fatalf("Start(%s) succeeded with the UDP port taken", addr)
@@ -87,7 +87,7 @@ func TestStartFixedPortServesBothTransports(t *testing.T) {
 	if addr == "" {
 		t.Skip("no port free for both UDP and TCP")
 	}
-	srv := NewServer(Zone("example.com"))
+	srv := NewServer(Zone("example.com"), 0)
 	if err := startWithin(t, srv, addr, 3*time.Second); err != nil {
 		t.Fatalf("Start(%s): %v", addr, err)
 	}
@@ -107,7 +107,7 @@ func TestStartManyEphemeralServers(t *testing.T) {
 	errs := make([]error, n)
 	var wg sync.WaitGroup
 	for i := range servers {
-		servers[i] = NewServer(Zone("example.com"))
+		servers[i] = NewServer(Zone("example.com"), 0)
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
@@ -187,7 +187,7 @@ func TestStartOnLinkLocalAddress(t *testing.T) {
 	if addr == "" {
 		t.Skip("no usable IPv6 link-local address")
 	}
-	srv := NewServer(Zone("example.com"))
+	srv := NewServer(Zone("example.com"), 0)
 	if err := startWithin(t, srv, addr, 3*time.Second); err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestStartOnLinkLocalAddress(t *testing.T) {
 func TestFailedReportsDeadListener(t *testing.T) {
 	for _, network := range []string{"udp", "tcp"} {
 		t.Run(network, func(t *testing.T) {
-			srv := NewServer(Zone("example.com"))
+			srv := NewServer(Zone("example.com"), 0)
 			if err := srv.Start("127.0.0.1:0"); err != nil {
 				t.Fatal(err)
 			}
@@ -221,7 +221,7 @@ func TestFailedReportsDeadListener(t *testing.T) {
 		})
 	}
 	t.Run("not by Shutdown", func(t *testing.T) {
-		srv := NewServer(Zone("example.com"))
+		srv := NewServer(Zone("example.com"), 0)
 		if err := srv.Start("127.0.0.1:0"); err != nil {
 			t.Fatal(err)
 		}

@@ -479,7 +479,7 @@ func TestDispatchFetchInstallObjects(t *testing.T) {
 	src := t.TempDir()
 	root := writeRepo(t, src)
 
-	srv := dnszone.NewServer(dnszone.Zone(zone))
+	srv := dnszone.NewServer(dnszone.Zone(zone), dnszone.DefaultTTL)
 	if err := srv.Start("127.0.0.1:0"); err != nil {
 		t.Fatalf("start server: %v", err)
 	}
@@ -535,7 +535,7 @@ func TestCmdFetchInstallObjectsError(t *testing.T) {
 	src := t.TempDir()
 	root := writeRepo(t, src)
 
-	srv := dnszone.NewServer(dnszone.Zone(zone))
+	srv := dnszone.NewServer(dnszone.Zone(zone), dnszone.DefaultTTL)
 	if err := srv.Start("127.0.0.1:0"); err != nil {
 		t.Fatalf("start server: %v", err)
 	}
@@ -575,7 +575,7 @@ func TestCmdFetchWriteError(t *testing.T) {
 	src := t.TempDir()
 	root := writeRepo(t, src)
 
-	srv := dnszone.NewServer(dnszone.Zone(zone))
+	srv := dnszone.NewServer(dnszone.Zone(zone), dnszone.DefaultTTL)
 	if err := srv.Start("127.0.0.1:0"); err != nil {
 		t.Fatalf("start server: %v", err)
 	}
@@ -628,7 +628,7 @@ func TestEnvironWithoutGitDir(t *testing.T) {
 // (here, a resolver pointed at a dead server) rather than silently succeeding.
 func TestCmdFetchFetchError(t *testing.T) {
 	// Start a server on an ephemeral port, then stop it so the port is closed.
-	srv := dnszone.NewServer(dnszone.Zone("example.com"))
+	srv := dnszone.NewServer(dnszone.Zone("example.com"), dnszone.DefaultTTL)
 	if err := srv.Start("127.0.0.1:0"); err != nil {
 		t.Fatalf("start server: %v", err)
 	}

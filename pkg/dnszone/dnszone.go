@@ -48,6 +48,7 @@ const serverUDPSize = 1232
 // load records from disk or a backend.
 type Server struct {
 	zone    Zone
+	ttl     uint32
 	ns      string
 	nsIPs   []net.IP
 	mu      sync.RWMutex
@@ -62,10 +63,14 @@ type Server struct {
 	failed chan error
 }
 
-// NewServer creates a server for zone.
-func NewServer(zone Zone) *Server {
+// NewServer creates a server for zone. ttl overrides the default if > 0.
+func NewServer(zone Zone, ttl uint32) *Server {
+	if ttl == 0 {
+		ttl = DefaultTTL
+	}
 	return &Server{
 		zone:    zone,
+		ttl:     ttl,
 		ns:      dns.Fqdn("ns." + string(zone)),
 		records: make(map[string][]dns.RR),
 		ents:    make(map[string]int),
@@ -142,7 +147,7 @@ func (s *Server) Port() int {
 // given transport for every record. A manifest too large for one record is
 // stored indirectly (objectstore.IndirectManifest).
 func (s *Server) Publish(m *objectstore.Manifest, chunks [][]byte, tr objectstore.Transport) error {
-	return s.publishObject(s.manifestName(m.ID()), m, chunks, tr, DefaultTTL)
+	return s.publishObject(s.manifestName(m.ID()), m, chunks, tr, s.ttl)
 }
 
 // PublishRaw publishes payload as an object stored under the fully-qualified
@@ -152,12 +157,12 @@ func (s *Server) Publish(m *objectstore.Manifest, chunks [][]byte, tr objectstor
 // mirror schemes use to publish an object under <sha>.g.<zone> or
 // <hash>.f.<zone>; Resolver.FetchRaw reads it back.
 func (s *Server) PublishRaw(fqdn string, payload []byte, tr objectstore.Transport) error {
-	return s.PublishRawTTL(fqdn, payload, tr, DefaultTTL)
+	return s.PublishRawTTL(fqdn, payload, tr, s.ttl)
 }
 
 // PublishRawTTL is PublishRaw with ttl on the record at fqdn, for a name whose
 // content changes (a repository's refs). Only that record gets ttl: the chunks
-// and any inner manifests are content-addressed and keep DefaultTTL. A
+// and any inner manifests are content-addressed and keep the server's TTL. A
 // later publish to the same name over the same transport replaces it.
 func (s *Server) PublishRawTTL(fqdn string, payload []byte, tr objectstore.Transport, ttl uint32) error {
 	m, chunks := objectstore.Build(payload)
@@ -250,7 +255,7 @@ func (s *Server) LoadStore(dir string, tr objectstore.Transport) error {
 		// The manifest's address is the hash of the bytes served, so derive it
 		// from the file as stored rather than from a re-marshaled copy.
 		id := objectstore.ObjectID(objectstore.ToLabel(objectstore.HashBytes(mb)))
-		if err := s.publishManifestBytes(s.manifestName(id), mb, tr, DefaultTTL); err != nil {
+		if err := s.publishManifestBytes(s.manifestName(id), mb, tr, s.ttl); err != nil {
 			return fmt.Errorf("dnszone: store manifest %s: %w", id, err)
 		}
 		for i, cid := range m.ChunkIDs {
@@ -343,7 +348,7 @@ func (s *Server) corruptRecord(fqdn string) error {
 // objectstore.MaxRecordPayload are refused so every answer stays small enough
 // for one UDP datagram and the AAAA sequence byte cannot wrap.
 func (s *Server) store(fqdn string, payload []byte, tr objectstore.Transport) error {
-	return s.storeTTL(fqdn, payload, tr, DefaultTTL)
+	return s.storeTTL(fqdn, payload, tr, s.ttl)
 }
 
 // storeTTL is store with an explicit record TTL.
@@ -540,9 +545,9 @@ func (s *Server) answer(req *dns.Msg) *dns.Msg {
 	}
 	if key == nameKey(s.ns) {
 		for _, ip := range s.nsIPs {
-			var rr dns.RR = &dns.AAAA{Hdr: dns.RR_Header{Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: DefaultTTL}, AAAA: ip}
+			var rr dns.RR = &dns.AAAA{Hdr: dns.RR_Header{Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: s.ttl}, AAAA: ip}
 			if ip.To4() != nil {
-				rr = &dns.A{Hdr: dns.RR_Header{Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: DefaultTTL}, A: ip}
+				rr = &dns.A{Hdr: dns.RR_Header{Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: s.ttl}, A: ip}
 			}
 			if q.Qtype == dns.TypeANY || rr.Header().Rrtype == q.Qtype {
 				add(rr)
@@ -554,7 +559,7 @@ func (s *Server) answer(req *dns.Msg) *dns.Msg {
 			add(s.soa())
 		}
 		if q.Qtype == dns.TypeNS || q.Qtype == dns.TypeANY {
-			add(&dns.NS{Hdr: dns.RR_Header{Name: apex, Rrtype: dns.TypeNS, Class: dns.ClassINET, Ttl: DefaultTTL}, Ns: s.ns})
+			add(&dns.NS{Hdr: dns.RR_Header{Name: apex, Rrtype: dns.TypeNS, Class: dns.ClassINET, Ttl: s.ttl}, Ns: s.ns})
 		}
 	} else if recs, ok := s.records[key]; ok {
 		for _, rr := range recs {

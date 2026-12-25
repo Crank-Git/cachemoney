@@ -104,7 +104,7 @@ func TestGitRemoteDNSClone(t *testing.T) {
 	src := t.TempDir()
 	root := writeRepo(t, src)
 
-	srv := dnszone.NewServer(dnszone.Zone(zone))
+	srv := dnszone.NewServer(dnszone.Zone(zone), dnszone.DefaultTTL)
 	if err := srv.Start("127.0.0.1:0"); err != nil {
 		t.Fatalf("start server: %v", err)
 	}
@@ -151,7 +151,7 @@ func TestGitRemoteDNSPackValidates(t *testing.T) {
 	src := t.TempDir()
 	root := writeRepo(t, src)
 
-	srv := dnszone.NewServer(dnszone.Zone(zone))
+	srv := dnszone.NewServer(dnszone.Zone(zone), dnszone.DefaultTTL)
 	if err := srv.Start("127.0.0.1:0"); err != nil {
 		t.Fatalf("start server: %v", err)
 	}
@@ -219,7 +219,7 @@ func TestGitRemoteDNSCloneWithSubmodule(t *testing.T) {
 	runGit(t, src, "commit", "-q", "-m", "add submodule")
 	root := runGit(t, src, "rev-parse", "HEAD")
 
-	srv := dnszone.NewServer(dnszone.Zone(zone))
+	srv := dnszone.NewServer(dnszone.Zone(zone), dnszone.DefaultTTL)
 	if err := srv.Start("127.0.0.1:0"); err != nil {
 		t.Fatalf("start server: %v", err)
 	}
@@ -261,7 +261,7 @@ func cloneOverDNS(t *testing.T, tmp string, extraEnv ...string) string {
 	const zone = "example.com"
 	src := t.TempDir()
 	root := writeRepo(t, src)
-	srv := dnszone.NewServer(dnszone.Zone(zone))
+	srv := dnszone.NewServer(dnszone.Zone(zone), dnszone.DefaultTTL)
 	if err := srv.Start("127.0.0.1:0"); err != nil {
 		t.Fatalf("start server: %v", err)
 	}
@@ -374,7 +374,7 @@ func TestGitRemoteDNSCloneLargeFile(t *testing.T) {
 		tr   objectstore.Transport
 	}{{"txt", objectstore.TXT}, {"aaaa", objectstore.AAAA}} {
 		t.Run(tr.name, func(t *testing.T) {
-			srv := dnszone.NewServer(dnszone.Zone(zone))
+			srv := dnszone.NewServer(dnszone.Zone(zone), dnszone.DefaultTTL)
 			if err := srv.Start("127.0.0.1:0"); err != nil {
 				t.Fatalf("start server: %v", err)
 			}

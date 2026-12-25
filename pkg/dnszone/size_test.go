@@ -139,7 +139,7 @@ func TestFetchRawLargeObject(t *testing.T) {
 // TestStoreRejectsOversizePayload checks the server refuses a record payload
 // over the limit rather than serving an answer that cannot fit.
 func TestStoreRejectsOversizePayload(t *testing.T) {
-	srv := NewServer(Zone("example.com"))
+	srv := NewServer(Zone("example.com"), 0)
 	for _, tr := range bothTransports {
 		if err := srv.store("x.c.example.com.", make([]byte, objectstore.MaxRecordPayload), tr); err != nil {
 			t.Fatalf("payload at the limit rejected: %v", err)
