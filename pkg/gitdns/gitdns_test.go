@@ -543,3 +543,21 @@ func TestFetchAllStopsAfterError(t *testing.T) {
 		t.Fatalf("took %v to report a silent server (timeout %v)", took, timeout)
 	}
 }
+
+// TestPublishOverSecondTransport publishes one graph over TXT and then AAAA.
+// The second publish saw the first one's records and stored nothing.
+func TestPublishOverSecondTransport(t *testing.T) {
+	objects, commit, _, _ := buildGraph(t)
+	srv, res := gitServer(t)
+	fetch := func(sha string) ([]byte, error) { return objects[sha], nil }
+	for _, tr := range []objectstore.Transport{objectstore.TXT, objectstore.AAAA} {
+		if err := Publish(srv, commit, fetch, tr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tr := range []objectstore.Transport{objectstore.TXT, objectstore.AAAA} {
+		if got, err := Fetch(res, commit, tr); err != nil || len(got) != len(objects) {
+			t.Fatalf("transport %d: fetched %d of %d objects: %v", tr, len(got), len(objects), err)
+		}
+	}
+}

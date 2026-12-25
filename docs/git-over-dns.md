@@ -21,6 +21,7 @@ points at, so `git pull` brings in new tags with their history.
 | `-addr` | `127.0.0.1:5300` | Listen address |
 | `-tr` | `txt` | Transport: `txt` or `aaaa` |
 | `-ns` | `ns.<zone>` | Nameserver host for the zone's NS and SOA records |
+| `-ns-ip` | none | Public address of that host, which resolvers ask this server for when the host is inside the zone. Repeat it for IPv4 and IPv6 |
 | `-refresh` | `30s` | How often to re-read the repository and republish changed refs |
 
 From Go, `gitdns.Publish(server, sha, fetch, transport)` publishes a graph given a `fetch`
