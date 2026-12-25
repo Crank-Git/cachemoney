@@ -620,3 +620,37 @@ func TestStoreUnknownTransport(t *testing.T) {
 		t.Fatal("store with unknown transport accepted, want error")
 	}
 }
+
+// TestPublishOverBothTransports publishes one object over TXT and then AAAA.
+// The second publish used to remove the records of the first.
+func TestPublishOverBothTransports(t *testing.T) {
+	srv, res, shutdown := newTestServer(t, objectstore.TXT)
+	defer shutdown()
+	data := randBytes(3000)
+	m, chunks := objectstore.Build(data)
+	for _, tr := range []objectstore.Transport{objectstore.TXT, objectstore.AAAA, objectstore.TXT} {
+		if err := srv.Publish(m, chunks, tr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tr := range []objectstore.Transport{objectstore.TXT, objectstore.AAAA} {
+		got, err := res.FetchByID(m.ID(), tr)
+		if err != nil || !bytes.Equal(got, data) {
+			t.Fatalf("fetch over transport %d: %v", tr, err)
+		}
+	}
+	// Publishing again over one transport replaces that transport's records.
+	name := "x.g.example.com."
+	for _, payload := range []string{"old", "new"} {
+		if err := srv.PublishRaw(name, []byte(payload), objectstore.TXT); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(srv.records[name]); n != 1 {
+		t.Fatalf("%d TXT records after replacing one, want 1", n)
+	}
+	srv.Forget(name)
+	if srv.Has(name, objectstore.TXT) || srv.ents["g.example.com."] != 0 {
+		t.Fatal("Forget left the name behind")
+	}
+}

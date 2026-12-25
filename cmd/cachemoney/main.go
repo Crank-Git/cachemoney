@@ -9,11 +9,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"github.com/miekg/dns"
 
 	"github.com/Crank-Git/cachemoney/pkg/dnszone"
 	"github.com/Crank-Git/cachemoney/pkg/objectstore"
@@ -180,15 +183,16 @@ func serve(args []string) error {
 	zone := fs.String("zone", "example.com", "zone apex to serve")
 	addr := fs.String("addr", "127.0.0.1:5300", "listen address (host:port)")
 	tr := fs.String("tr", "txt", "transport: txt or aaaa")
-	ns := fs.String("ns", "", "nameserver host for the zone's NS and SOA records (default ns.<zone>)")
+	var ns nameserver
+	ns.addFlags(fs)
 	fs.Parse(args)
 	if err := rejectExtraArgs(fs, 0); err != nil {
 		return err
 	}
 
 	srv := dnszone.NewServer(dnszone.Zone(*zone), 0)
-	if *ns != "" {
-		srv.SetNameserver(*ns)
+	if err := ns.apply(srv); err != nil {
+		return fmt.Errorf("serve: %w", err)
 	}
 	trv, err := parseTransport(*tr)
 	if err != nil {
@@ -206,7 +210,43 @@ func serve(args []string) error {
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-	<-sig
+	select {
+	case <-sig:
+		return nil
+	case err := <-srv.Failed():
+		return fmt.Errorf("serve: %w", err)
+	}
+}
+
+// nameserver holds the flags that describe the zone's nameserver.
+type nameserver struct {
+	host string
+	ips  []net.IP
+}
+
+// addFlags defines the nameserver flags on fs.
+func (n *nameserver) addFlags(fs *flag.FlagSet) {
+	fs.StringVar(&n.host, "ns", "", "nameserver host for the zone's NS and SOA records (default ns.<zone>)")
+	fs.Func("ns-ip", "address of the nameserver host, for a host inside the zone (repeat for more than one)", func(s string) error {
+		ip := net.ParseIP(s)
+		if ip == nil {
+			return errors.New("not an IP address")
+		}
+		n.ips = append(n.ips, ip)
+		return nil
+	})
+}
+
+// apply configures srv with the flags' values.
+func (n *nameserver) apply(srv *dnszone.Server) error {
+	host := n.host
+	if host == "" {
+		host = "ns." + srv.ZoneName()
+	}
+	if len(n.ips) > 0 && !dns.IsSubDomain(dns.Fqdn(srv.ZoneName()), dns.Fqdn(host)) {
+		return fmt.Errorf("-ns-ip: %s is outside %s, so its address belongs in its own zone", host, srv.ZoneName())
+	}
+	srv.SetNameserver(host, n.ips...)
 	return nil
 }
 

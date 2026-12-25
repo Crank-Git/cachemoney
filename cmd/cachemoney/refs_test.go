@@ -179,6 +179,28 @@ func TestServeGitPublishesAndRefreshesRefs(t *testing.T) {
 	}
 }
 
+// TestServeGitNameserverIP checks -ns-ip gives the nameserver's name an
+// address, and is refused for a host this server is not asked about.
+func TestServeGitNameserverIP(t *testing.T) {
+	args := []string{"-repo", refsRepo(t), "-name", "demo", "-addr", "127.0.0.1:0", "-refresh", "0", "-ns-ip", "192.0.2.1", "-ns-ip", "2001:db8::1"}
+	g, err := startGitServer(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.srv.Shutdown()
+	for _, qtype := range []uint16{dns.TypeA, dns.TypeAAAA} {
+		q := new(dns.Msg)
+		q.SetQuestion("ns.example.com.", qtype)
+		resp, err := dns.Exchange(q, "127.0.0.1:"+strconv.Itoa(g.srv.Port()))
+		if err != nil || len(resp.Answer) != 1 {
+			t.Fatalf("%s: %v, %v", dns.TypeToString[qtype], resp, err)
+		}
+	}
+	if _, err := startGitServer(append(args, "-ns", "dns1.provider.net")); err == nil || !strings.Contains(err.Error(), "outside example.com") {
+		t.Fatalf("-ns-ip for a host outside the zone: %v", err)
+	}
+}
+
 func mustLookup(t *testing.T, refs *gitdns.RefList, name string) string {
 	t.Helper()
 	sha, ok := refs.Lookup(name)
@@ -192,7 +214,7 @@ func mustLookup(t *testing.T, refs *gitdns.RefList, name string) string {
 func objectCount(g *gitServer) int {
 	n := 0
 	for _, sha := range strings.Fields(gitOutputMust(g.gitDir)) {
-		if g.srv.Has(dns.Fqdn(sha + ".g.example.com")) {
+		if g.srv.Has(dns.Fqdn(sha+".g.example.com"), g.cfg.transport) {
 			n++
 		}
 	}

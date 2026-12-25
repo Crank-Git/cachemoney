@@ -38,7 +38,7 @@ func PublishAll(s *dnszone.Server, roots []string, fetch func(sha string) ([]byt
 	// Objects the server already holds were published with their whole
 	// closure, so a re-publish after new commits only reads what is new.
 	objects, err := gitobj.WalkAll(fetch, roots, 1, func(sha string) bool {
-		return s.Has(dns.Fqdn(sha + ".g." + string(zone)))
+		return s.Has(dns.Fqdn(sha+".g."+string(zone)), tr)
 	})
 	if err != nil {
 		return err

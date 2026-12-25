@@ -54,6 +54,8 @@ func serveGit(args []string) error {
 		select {
 		case <-sig:
 			return nil
+		case err := <-g.srv.Failed():
+			return fmt.Errorf("serve-git: %w", err)
 		case <-tick:
 			changed, err := g.refresh()
 			if err != nil {
@@ -67,9 +69,10 @@ func serveGit(args []string) error {
 
 // gitServeConfig is the parsed serve-git command line.
 type gitServeConfig struct {
-	repo, name, zone, addr, tr, ns string
-	refresh                        time.Duration
-	transport                      objectstore.Transport
+	repo, name, zone, addr, tr string
+	ns                         nameserver
+	refresh                    time.Duration
+	transport                  objectstore.Transport
 }
 
 // gitServer is a running serve-git: the DNS server, the git directory it
@@ -91,7 +94,7 @@ func startGitServer(args []string) (*gitServer, error) {
 	fs.StringVar(&cfg.zone, "zone", "example.com", "zone apex to serve")
 	fs.StringVar(&cfg.addr, "addr", "127.0.0.1:5300", "listen address (host:port)")
 	fs.StringVar(&cfg.tr, "tr", "txt", "transport: txt or aaaa")
-	fs.StringVar(&cfg.ns, "ns", "", "nameserver host for the zone's NS and SOA records (default ns.<zone>)")
+	cfg.ns.addFlags(fs)
 	fs.DurationVar(&cfg.refresh, "refresh", 30*time.Second, "how often to re-read the repository and republish changed refs (0 disables)")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
@@ -116,8 +119,8 @@ func startGitServer(args []string) (*gitServer, error) {
 		return nil, fmt.Errorf("serve-git: %q is not a valid repository name (one lowercase DNS label: a-z, 0-9, inner hyphens; not a 40-hex SHA)", cfg.name)
 	}
 	g := &gitServer{cfg: cfg, gitDir: gitDir, srv: dnszone.NewServer(dnszone.Zone(cfg.zone), 0)}
-	if cfg.ns != "" {
-		g.srv.SetNameserver(cfg.ns)
+	if err := cfg.ns.apply(g.srv); err != nil {
+		return nil, fmt.Errorf("serve-git: %w", err)
 	}
 	if _, err := g.refresh(); err != nil {
 		return nil, err

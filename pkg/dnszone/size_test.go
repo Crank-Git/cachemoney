@@ -272,13 +272,13 @@ func TestPublishRawTTL(t *testing.T) {
 	srv, _, shutdown := newTestServer(t, objectstore.TXT)
 	defer shutdown()
 	name := dns.Fqdn("repo.refs.example.com")
-	if srv.Has(name) {
+	if srv.Has(name, objectstore.TXT) {
 		t.Fatal("Has before publish")
 	}
 	if err := srv.PublishRawTTL(name, randBytes(200_000), objectstore.TXT, 60); err != nil {
 		t.Fatal(err)
 	}
-	if !srv.Has(name) || !srv.Has(strings.ToUpper(name)) {
+	if !srv.Has(name, objectstore.TXT) || !srv.Has(strings.ToUpper(name), objectstore.TXT) {
 		t.Fatal("Has after publish")
 	}
 	srv.mu.RLock()
