@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -191,5 +192,36 @@ func TestServeFailsOnBusyPort(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("serve blocked on a busy port instead of returning an error")
+	}
+}
+
+// TestCommandsRejectExtraArgs checks that no command ignores an argument it
+// did not expect. The flag package stops at the first non-flag argument, so
+// `put file -store DIR` used to write to the default store.
+func TestCommandsRejectExtraArgs(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	in := filepath.Join(dir, "input.bin")
+	if err := os.WriteFile(in, []byte("data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "missing")
+	cases := map[string][]string{
+		"put":       {"put", in, "-store", missing},
+		"get":       {"get", "ID", "-out", missing},
+		"fetch":     {"fetch", "-addr", "127.0.0.1:1", "ID", "-out", missing},
+		"serve":     {"serve", "-store", missing, "extra"},
+		"serve-git": {"serve-git", "-addr", "127.0.0.1:0", dir},
+	}
+	for name, args := range cases {
+		t.Run(name, func(t *testing.T) {
+			err := run(args)
+			if err == nil || !strings.Contains(err.Error(), "unexpected argument") {
+				t.Fatalf("run(%q) = %v, want an unexpected argument error", args, err)
+			}
+		})
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".cachemoney")); err == nil {
+		t.Fatal("put wrote to the default store")
 	}
 }

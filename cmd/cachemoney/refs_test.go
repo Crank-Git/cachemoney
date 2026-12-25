@@ -37,7 +37,7 @@ func refsRepo(t *testing.T) string {
 // read as git reports them, and a detached HEAD becomes a HEAD ref.
 func TestReadRefs(t *testing.T) {
 	src := refsRepo(t)
-	refs, err := readRefs(src)
+	refs, err := readRefs(filepath.Join(src, ".git"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestReadRefs(t *testing.T) {
 	}
 
 	git(t, src, "checkout", "-q", "--detach", "HEAD")
-	refs, err = readRefs(src)
+	refs, err = readRefs(filepath.Join(src, ".git"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func mustLookup(t *testing.T, refs *gitdns.RefList, name string) string {
 // objectCount counts git-object records (<sha>.g) the server holds.
 func objectCount(g *gitServer) int {
 	n := 0
-	for _, sha := range strings.Fields(gitOutputMust(g.cfg.repo)) {
+	for _, sha := range strings.Fields(gitOutputMust(g.gitDir)) {
 		if g.srv.Has(dns.Fqdn(sha + ".g.example.com")) {
 			n++
 		}
@@ -200,10 +200,112 @@ func objectCount(g *gitServer) int {
 }
 
 // gitOutputMust lists every object id in the repository.
-func gitOutputMust(repo string) string {
-	out, err := gitOutput(repo, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)")
+func gitOutputMust(gitDir string) string {
+	out, err := gitOutput("--git-dir", gitDir, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)")
 	if err != nil {
 		panic(err)
 	}
 	return out
+}
+
+// TestServeGitRefusesEnclosingRepo checks that -repo must name a repository
+// itself. Git searches upward, so a directory without a .git used to publish
+// whichever repository contained it.
+func TestServeGitRefusesEnclosingRepo(t *testing.T) {
+	outer := refsRepo(t)
+	sub := filepath.Join(outer, "site")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	g, err := startGitServer([]string{"-repo", sub, "-name", "site", "-addr", "127.0.0.1:0", "-refresh", "0"})
+	if err == nil {
+		g.srv.Shutdown()
+		t.Fatal("served the enclosing repository")
+	}
+	if !strings.Contains(err.Error(), "not the root of a git repository") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// TestServeGitIgnoresGitDirEnv checks that git's own environment variables
+// cannot redirect serve-git away from -repo.
+func TestServeGitIgnoresGitDirEnv(t *testing.T) {
+	src, other := refsRepo(t), refsRepo(t)
+	git(t, other, "commit", "-q", "--allow-empty", "-m", "private")
+	want := git(t, src, "rev-parse", "HEAD")
+	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
+	t.Setenv("GIT_OBJECT_DIRECTORY", filepath.Join(other, ".git", "objects"))
+
+	g, err := startGitServer([]string{"-repo", src, "-name", "demo", "-addr", "127.0.0.1:0", "-refresh", "0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.srv.Shutdown()
+	if got := mustLookup(t, g.refs, "refs/heads/main"); got != want {
+		t.Fatalf("main = %s, want %s from -repo", got, want)
+	}
+}
+
+// TestServeGitRefreshKeepsRepo removes a nested repository's .git while it is
+// being served, as a redeploy does. The refresh must fail and keep the refs
+// already served, not fall back to the repository around it.
+func TestServeGitRefreshKeepsRepo(t *testing.T) {
+	outer := refsRepo(t)
+	site := filepath.Join(outer, "site")
+	if err := os.Mkdir(site, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(t, site, "init", "-q", "-b", "main")
+	git(t, site, "commit", "-q", "--allow-empty", "-m", "site")
+	g, err := startGitServer([]string{"-repo", site, "-name", "site", "-addr", "127.0.0.1:0", "-refresh", "0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.srv.Shutdown()
+	served := string(g.refs.Marshal())
+
+	gitDir, away := filepath.Join(site, ".git"), filepath.Join(site, "away")
+	if err := os.Rename(gitDir, away); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := g.refresh(); err == nil || changed {
+		t.Fatalf("refresh without .git: changed=%v err=%v", changed, err)
+	}
+	if got := string(g.refs.Marshal()); got != served {
+		t.Fatalf("now serving\n%s\nwant\n%s", got, served)
+	}
+
+	if err := os.Rename(away, gitDir); err != nil {
+		t.Fatal(err)
+	}
+	git(t, site, "tag", "back")
+	if changed, err := g.refresh(); err != nil || !changed {
+		t.Fatalf("refresh after .git returned: changed=%v err=%v", changed, err)
+	}
+	mustLookup(t, g.refs, "refs/tags/back")
+}
+
+// TestServeGitRepoForms checks the other layouts -repo accepts: a bare
+// repository, a linked worktree (whose .git is a file), and a symlink.
+func TestServeGitRepoForms(t *testing.T) {
+	src := refsRepo(t)
+	dir := t.TempDir()
+	want := git(t, src, "rev-parse", "refs/heads/main")
+	git(t, dir, "clone", "-q", "--bare", src, "bare.git")
+	git(t, src, "worktree", "add", "-q", filepath.Join(dir, "wt"), "dev")
+	if err := os.Symlink(src, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for _, repo := range []string{"bare.git", "wt", "link"} {
+		t.Run(repo, func(t *testing.T) {
+			g, err := startGitServer([]string{"-repo", filepath.Join(dir, repo), "-name", "demo", "-addr", "127.0.0.1:0", "-refresh", "0"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer g.srv.Shutdown()
+			if got := mustLookup(t, g.refs, "refs/heads/main"); got != want {
+				t.Fatalf("main = %s, want %s", got, want)
+			}
+		})
+	}
 }

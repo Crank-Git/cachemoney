@@ -226,7 +226,7 @@ func TestServeGitErrors(t *testing.T) {
 // through catFile and checks each one hashes to its id.
 func TestCatFileReadsPackedAndLoose(t *testing.T) {
 	src := sourceRepo(t)
-	cf, err := openCatFile(src)
+	cf, err := openCatFile(filepath.Join(src, ".git"))
 	if err != nil {
 		t.Fatal(err)
 	}

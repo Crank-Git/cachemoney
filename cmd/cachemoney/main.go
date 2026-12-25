@@ -52,6 +52,16 @@ func storePaths(store string) (manifests, chunks string) {
 	return filepath.Join(store, "manifests"), filepath.Join(store, "chunks")
 }
 
+// rejectExtraArgs returns an error if more than max arguments follow the
+// flags. The flag package stops at the first argument that is not a flag, so
+// without this check any flag after it would be silently ignored.
+func rejectExtraArgs(fs *flag.FlagSet, max int) error {
+	if fs.NArg() > max {
+		return fmt.Errorf("%s: unexpected argument %q (flags go before other arguments)", fs.Name(), fs.Arg(max))
+	}
+	return nil
+}
+
 func put(args []string) error {
 	fs := flag.NewFlagSet("put", flag.ExitOnError)
 	store := fs.String("store", ".cachemoney", "store directory")
@@ -59,6 +69,9 @@ func put(args []string) error {
 	fs.Parse(args)
 	if fs.NArg() < 1 {
 		return errors.New("put: requires a file to store")
+	}
+	if err := rejectExtraArgs(fs, 1); err != nil {
+		return err
 	}
 	path := fs.Arg(0)
 
@@ -106,6 +119,9 @@ func get(args []string) error {
 	if fs.NArg() < 1 {
 		return errors.New("get: requires an object id")
 	}
+	if err := rejectExtraArgs(fs, 1); err != nil {
+		return err
+	}
 	id := objectstore.ObjectID(fs.Arg(0))
 
 	mDir, cDir := storePaths(*store)
@@ -149,6 +165,9 @@ func serve(args []string) error {
 	tr := fs.String("tr", "txt", "transport: txt or aaaa")
 	ns := fs.String("ns", "", "nameserver host for the zone's NS and SOA records (default ns.<zone>)")
 	fs.Parse(args)
+	if err := rejectExtraArgs(fs, 0); err != nil {
+		return err
+	}
 
 	srv := dnszone.NewServer(dnszone.Zone(*zone), 0)
 	if *ns != "" {
@@ -186,6 +205,9 @@ func fetch(args []string) error {
 	fs.Parse(args)
 	if fs.NArg() < 1 {
 		return errors.New("fetch: requires an object id")
+	}
+	if err := rejectExtraArgs(fs, 1); err != nil {
+		return err
 	}
 	id := objectstore.ObjectID(fs.Arg(0))
 
